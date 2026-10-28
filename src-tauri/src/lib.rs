@@ -7,6 +7,7 @@ pub mod hotkeys;
 pub mod window;
 pub mod extend;
 pub mod core;
+pub mod panel;
 pub mod profiles;
 pub mod settings;
 pub mod state;
@@ -120,6 +121,7 @@ pub fn run() {
                 }
             });
             spawn_auto_update(app.handle().clone());
+            panel::spawn_reporter(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -136,6 +138,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::set_panel_consent,
+            commands::report_panel,
+            commands::dismiss_panel_notice,
             commands::get_runtime_info,
             commands::get_settings,
             commands::patch_settings,

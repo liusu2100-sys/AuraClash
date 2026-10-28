@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, type ReactNode } from 'react';
 import {
+  BarChart3,
   Cable,
   FileStack,
   Gauge,
@@ -23,6 +24,7 @@ export const NAV: { id: PageId; label: string; short: string; icon: typeof Gauge
   { id: 'profiles', label: '订阅', short: '订阅', icon: FileStack, group: 'main' },
   { id: 'connections', label: '连接', short: '连接', icon: Cable, group: 'main' },
   { id: 'rules', label: '规则与覆写', short: '规则', icon: Workflow, group: 'tools' },
+  { id: 'usage', label: '流量统计', short: '统计', icon: BarChart3, group: 'tools' },
   { id: 'doctor', label: '网络体检', short: '体检', icon: ShieldCheck, group: 'tools' },
   { id: 'logs', label: '日志', short: '日志', icon: ScrollText, group: 'tools' },
   { id: 'settings', label: '设置', short: '设置', icon: Settings2, group: 'tools' },

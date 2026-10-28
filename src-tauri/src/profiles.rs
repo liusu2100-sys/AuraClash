@@ -31,6 +31,8 @@ pub struct Profile {
     pub user_agent: String,
     /// 订阅响应头 profile-web-page-url 提供的机场首页
     pub home_url: String,
+    /// 支持面板协议的订阅：上报地址、授权状态与服务商公告
+    pub panel: Option<crate::panel::PanelLink>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -62,6 +64,8 @@ pub struct Fetched {
     /// profile-update-interval 响应头（小时）
     pub update_hours: Option<u32>,
     pub home_url: Option<String>,
+    /// 面板协议响应头
+    pub panel: Option<crate::panel::Discovered>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -70,6 +74,8 @@ pub struct FetchOptions {
     pub allow_insecure: bool,
     /// auto / direct / proxy
     pub via: String,
+    /// 面板协议的设备 ID，随订阅请求发送
+    pub device_id: Option<String>,
 }
 
 impl FetchOptions {
@@ -78,6 +84,7 @@ impl FetchOptions {
             user_agent: if p.user_agent.trim().is_empty() { global_ua.trim().to_string() } else { p.user_agent.trim().to_string() },
             allow_insecure: p.allow_insecure,
             via: p.update_via.clone(),
+            device_id: None,
         }
     }
 }
@@ -126,7 +133,11 @@ pub async fn fetch_opts(url: &str, proxy_port: Option<u16>, opts: &FetchOptions)
 }
 
 async fn fetch_with(url: &str, proxy_port: Option<u16>, opts: &FetchOptions) -> Result<Fetched, String> {
-    let resp = client(proxy_port, opts)?.get(url).send().await.map_err(|e| describe_reqwest(&e))?;
+    let mut req = client(proxy_port, opts)?.get(url);
+    if let Some(id) = &opts.device_id {
+        req = req.header("X-Aura-Device", id).header("X-Aura-Client", crate::panel::client_header());
+    }
+    let resp = req.send().await.map_err(|e| describe_reqwest(&e))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("服务器返回 HTTP {}", status.as_u16()));
@@ -136,8 +147,9 @@ async fn fetch_with(url: &str, proxy_port: Option<u16>, opts: &FetchOptions) -> 
     let filename = header("content-disposition").and_then(|h| parse_filename(&h));
     let update_hours = header("profile-update-interval").and_then(|h| h.trim().parse::<f64>().ok()).filter(|h| *h > 0.0).map(|h| h.ceil() as u32);
     let home_url = header("profile-web-page-url").filter(|u| u.starts_with("http"));
+    let panel = crate::panel::discover(header("aura-report"), header("aura-report-interval"));
     let body = resp.text().await.map_err(|e| describe_reqwest(&e))?;
-    Ok(Fetched { body, userinfo, filename, update_hours, home_url })
+    Ok(Fetched { body, userinfo, filename, update_hours, home_url, panel })
 }
 
 fn describe_reqwest(e: &reqwest::Error) -> String {

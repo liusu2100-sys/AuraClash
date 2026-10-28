@@ -244,6 +244,59 @@ export interface Profile {
   allowInsecure: boolean;
   userAgent: string;
   homeUrl: string;
+  /** 支持面板协议的订阅（服务商可接收用量上报） */
+  panel?: PanelLink | null;
+}
+
+/** 面板上报授权：'' 未选择 / denied 拒绝 / basic 基础 / full 含主域名 */
+export type PanelConsent = '' | 'denied' | 'basic' | 'full';
+
+export interface PanelNotice {
+  id: string;
+  title: string;
+  body: string;
+  level: 'info' | 'warn' | 'error' | string;
+  url: string;
+  createdAt: number;
+}
+
+export interface PanelLink {
+  reportUrl: string;
+  host: string;
+  interval: number;
+  consent: PanelConsent;
+  consentedAt: number;
+  cursor: number;
+  lastReportAt: number;
+  nextAt: number;
+  lastError?: string | null;
+  paused: boolean;
+  notices: PanelNotice[];
+  dismissed: string[];
+}
+
+export interface UsageValue {
+  up: number;
+  down: number;
+  conns: number;
+}
+
+export type UsageDimension = 'hour' | 'day' | 'node' | 'group' | 'rule' | 'category' | 'process' | 'domain' | 'tag' | 'kind';
+
+export interface UsageQuery {
+  from: number;
+  to: number;
+  tag?: string;
+  kind?: 'proxy' | 'direct' | 'reject' | 'unknown' | '';
+  by?: UsageDimension;
+  tz?: number;
+  limit?: number;
+}
+
+export interface UsageResult {
+  total: UsageValue;
+  byKind: Record<string, UsageValue>;
+  groups: (UsageValue & { key: string })[];
 }
 
 export interface SubSource {

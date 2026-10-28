@@ -18,7 +18,7 @@ import type {
   Settings,
 } from '../lib/types';
 
-export type PageId = 'dashboard' | 'proxies' | 'profiles' | 'connections' | 'rules' | 'logs' | 'doctor' | 'settings';
+export type PageId = 'dashboard' | 'proxies' | 'profiles' | 'connections' | 'rules' | 'logs' | 'doctor' | 'usage' | 'settings';
 
 export interface Toast {
   id: number;

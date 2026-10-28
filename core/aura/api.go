@@ -12,7 +12,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 )
 
-var Version = "0.1.0"
+var Version = "0.2.0"
 
 // Serve 在指定地址启动扩展 API，secret 为空时不鉴权。
 func Serve(addr, secret string) error {
@@ -34,6 +34,11 @@ func NewHandler(secret string) http.Handler {
 	mux.HandleFunc("POST /aura/ipinfo", handleIPInfo)
 	mux.HandleFunc("POST /aura/nat", handleNAT)
 	mux.HandleFunc("POST /aura/sitetest", handleSiteTest)
+	mux.HandleFunc("GET /aura/usage", handleUsageQuery)
+	mux.HandleFunc("GET /aura/usage/export", handleUsageExport)
+	mux.HandleFunc("GET /aura/usage/context", handleUsageContext)
+	mux.HandleFunc("POST /aura/usage/context", handleUsageContext)
+	mux.HandleFunc("DELETE /aura/usage", handleUsageClear)
 	return withCORS(withAuth(secret, mux))
 }
 
@@ -56,7 +61,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

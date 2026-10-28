@@ -14,7 +14,10 @@ import type {
   NATResult,
   PipelineReport,
   ProbeResult,
+  PanelConsent,
   Profile,
+  UsageQuery,
+  UsageResult,
   ProxyItem,
   RuleItem,
   RuleSource,
@@ -74,6 +77,9 @@ export interface Backend {
   setUserRules(rules: string[]): Promise<Settings>;
   grantTunPermission(): Promise<boolean>;
   openDataDir(): Promise<void>;
+  setPanelConsent(id: string, level: Exclude<PanelConsent, ''>): Promise<Profile>;
+  reportPanel(id: string): Promise<Profile>;
+  dismissPanelNotice(id: string, noticeId: string): Promise<void>;
   onEvent<T>(
     name: 'settings-changed' | 'core-status' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored',
     cb: (payload: T) => void,
@@ -104,6 +110,8 @@ export interface Backend {
   ipInfo(proxy: string): Promise<IPInfo>;
   nat(proxy: string): Promise<NATResult>;
   siteTest(urls: string[], timeoutMs?: number): Promise<SiteTestResult[]>;
+  usageQuery(q: UsageQuery): Promise<UsageResult>;
+  usageClear(): Promise<void>;
 }
 
 export function isTauri(): boolean {

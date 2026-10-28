@@ -13,8 +13,7 @@ import type {
   RuleItem,
   RuleSource,
   Settings,
-  SimulateResult,
-} from './types';
+  SimulateResult, UsageQuery, UsageResult, UsageValue } from './types';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const rand = (min: number, max: number) => min + Math.random() * (max - min);
@@ -154,6 +153,67 @@ function chainFor(rule: RuleItem, proxies: Record<string, ProxyItem>): string[] 
 
 const now = () => Math.floor(Date.now() / 1000);
 
+// —— 流量统计模拟数据：按小时确定性生成，聚合方式与内核一致 ——
+let usageCleared = false;
+const MOCK_DIMS = {
+  node: ['🇭🇰 香港 IEPL 01', '🇯🇵 日本 东京 02', '🇺🇸 美国 洛杉矶 01', '🇸🇬 新加坡 03', '🇹🇼 台湾 家宽'],
+  category: ['GeoSite:openai', 'GeoSite:youtube', 'GeoSite:github', 'RuleSet:Telegram', 'GeoSite:netflix', 'Match', 'DOMAIN-SUFFIX'],
+  process: ['Google Chrome', 'Safari', 'Telegram', 'Code', 'ChatGPT', 'Spotify', ''],
+  domain: ['youtube.com', 'googlevideo.com', 'openai.com', 'github.com', 'telegram.org', 'netflix.com', 'anthropic.com', 'spotify.com'],
+};
+function mockUsage(q: UsageQuery, tags: string[]): UsageResult {
+  const res: UsageResult = { total: { up: 0, down: 0, conns: 0 }, byKind: {}, groups: [] };
+  if (usageCleared) return res;
+  const groups = new Map<string, UsageValue>();
+  const add = (m: Map<string, UsageValue> | Record<string, UsageValue>, k: string, up: number, down: number, conns: number) => {
+    const cur = (m instanceof Map ? m.get(k) : m[k]) ?? { up: 0, down: 0, conns: 0 };
+    const next = { up: cur.up + up, down: cur.down + down, conns: cur.conns + conns };
+    if (m instanceof Map) m.set(k, next);
+    else m[k] = next;
+  };
+  const start = Math.max(Math.floor(q.from / 3600) * 3600, now() - 90 * 86400);
+  for (let h = start; h < Math.min(q.to, now()); h += 3600) {
+    const hourOfDay = new Date(h * 1000).getHours();
+    // 晚间高峰、凌晨低谷
+    const activity = Math.max(0.05, Math.sin(((hourOfDay - 6) / 24) * Math.PI * 2 - 0.3) * 0.6 + 0.55);
+    const seed = Math.abs(Math.sin(h / 3600) * 10000) % 1;
+    for (let i = 0; i < 6; i++) {
+      const r = (seed * (i + 3) * 7.13) % 1;
+      const kind = i === 5 ? 'direct' : i === 4 && r < 0.3 ? 'reject' : 'proxy';
+      const down = kind === 'reject' ? 0 : Math.round(activity * (40e6 + r * 220e6) * (i === 0 ? 2.2 : 1));
+      const up = Math.round(down * (0.04 + r * 0.06));
+      const conns = Math.round(activity * (20 + r * 80));
+      const key = {
+        hour: String(h),
+        day: String(Math.floor((h + (q.tz ?? 0)) / 86400) * 86400 - (q.tz ?? 0)),
+        tag: tags[i % 2 === 0 ? 0 : 1] ?? '',
+        kind,
+        node: kind === 'direct' ? 'DIRECT' : kind === 'reject' ? 'REJECT' : MOCK_DIMS.node[(i + Math.floor(r * 3)) % MOCK_DIMS.node.length],
+        group: kind === 'proxy' ? '🚀 节点选择' : '',
+        category: MOCK_DIMS.category[(i * 2 + Math.floor(r * 4)) % MOCK_DIMS.category.length],
+        rule: '',
+        process: MOCK_DIMS.process[(i + hourOfDay) % MOCK_DIMS.process.length],
+        domain: MOCK_DIMS.domain[(i * 3 + Math.floor(r * 5)) % MOCK_DIMS.domain.length],
+      };
+      key.rule = key.category.replace(':', ',');
+      if (q.tag && key.tag !== q.tag) continue;
+      add(res.byKind, kind, up, down, conns);
+      if (q.kind && kind !== q.kind) continue;
+      res.total.up += up;
+      res.total.down += down;
+      res.total.conns += conns;
+      if (q.by) add(groups, key[q.by], up, down, conns);
+    }
+  }
+  res.groups = [...groups].map(([key, v]) => ({ key, ...v }));
+  if (q.by === 'hour' || q.by === 'day') res.groups.sort((a, b) => Number(a.key) - Number(b.key));
+  else {
+    res.groups.sort((a, b) => b.up + b.down - (a.up + a.down));
+    if (q.limit) res.groups = res.groups.slice(0, q.limit);
+  }
+  return res;
+}
+
 export function createMockBackend(): Backend {
   const proxies = buildProxies();
   let settings: Settings = {
@@ -240,7 +300,13 @@ export function createMockBackend(): Backend {
   let profiles: Profile[] = [
     { ...P, id: 'aurasub', name: 'AuraSub 聚合', kind: 'aura', url: '', updatedAt: now() - 480, nodeCount: 14, groupCount: 16, ruleCount: 15, userinfo: { upload: 21e9, download: 318e9, total: 1100e9, expire: now() + 86400 * 23 } },
     { ...P, homeUrl: 'https://airport.example.com', updateMinutes: 720, id: 'p1', name: '主力 IEPL 机场', kind: 'remote', url: 'https://sub.example.com/api/v1/client/subscribe?token=***', updatedAt: now() - 7200, nodeCount: 38, groupCount: 12, ruleCount: 2861, userinfo: { upload: 12e9, download: 146e9, total: 1000e9, expire: now() + 86400 * 12 } },
-    { ...P, id: 'p2', name: '备用按量 BGP', kind: 'remote', url: 'https://backup.example.net/link/abc?clash=1', updatedAt: now() - 86400 * 2, nodeCount: 24, groupCount: 9, ruleCount: 512, userinfo: { upload: 2e9, download: 18e9, total: 200e9, expire: 0 }, lastError: null },
+    {
+      ...P, id: 'p2', name: '备用按量 BGP', kind: 'remote', url: 'https://backup.example.net/s.php?t=abc', updatedAt: now() - 86400 * 2, nodeCount: 24, groupCount: 9, ruleCount: 512, userinfo: { upload: 2e9, download: 18e9, total: 200e9, expire: 0 }, lastError: null,
+      panel: {
+        reportUrl: 'https://backup.example.net/aura_report.php?t=abc', host: 'backup.example.net', interval: 300, consent: '', consentedAt: 0, cursor: 0, lastReportAt: 0, nextAt: 0, lastError: null, paused: false, dismissed: [],
+        notices: [{ id: 'n1', title: '十一月线路维护', body: '11 月 2 日凌晨 2:00–4:00 日本线路升级，期间自动切换到备用节点。', level: 'info', url: '', createdAt: now() - 3600 }],
+      },
+    },
     { ...P, id: 'p3', name: '本地测试配置', kind: 'local', url: '', updatedAt: now() - 86400 * 9, nodeCount: 3, groupCount: 2, ruleCount: 6 },
   ];
   let aurasub: AuraSubConfig = {
@@ -488,6 +554,33 @@ export function createMockBackend(): Backend {
     },
     webdavDelete: async () => sleep(200),
     refreshTray: async () => {},
+    setPanelConsent: async (id, level) => {
+      const p = profiles.find((x) => x.id === id);
+      if (!p?.panel) throw new Error('该订阅不支持上报');
+      p.panel = { ...p.panel, consent: level, consentedAt: now(), lastReportAt: level === 'denied' ? 0 : now(), lastError: null };
+      profiles = [...profiles];
+      emit('profiles-changed', profiles);
+      return p;
+    },
+    reportPanel: async (id) => {
+      await sleep(400);
+      const p = profiles.find((x) => x.id === id);
+      if (!p?.panel) throw new Error('该订阅不支持上报');
+      p.panel = { ...p.panel, lastReportAt: now(), lastError: null };
+      profiles = [...profiles];
+      emit('profiles-changed', profiles);
+      return p;
+    },
+    dismissPanelNotice: async (id, noticeId) => {
+      const p = profiles.find((x) => x.id === id);
+      if (p?.panel) p.panel = { ...p.panel, dismissed: [...p.panel.dismissed, noticeId] };
+      profiles = [...profiles];
+      emit('profiles-changed', profiles);
+    },
+    usageQuery: async (q) => mockUsage(q, profiles.map((x) => x.id)),
+    usageClear: async () => {
+      usageCleared = true;
+    },
     setRelayChain: async (name, list) => {
       await sleep(300);
       settings = { ...settings, chains: [...settings.chains.filter((c) => c.name !== name), ...(list.length ? [{ name, proxies: list }] : [])] };

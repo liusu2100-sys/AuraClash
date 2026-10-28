@@ -7,6 +7,7 @@ import { CommandPalette } from './components/layout/CommandPalette';
 import { Toaster } from './components/common';
 import { Dashboard } from './pages/Dashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PanelConsentPrompt } from './components/panel';
 
 const pages: Record<PageId, React.ComponentType> = {
   dashboard: Dashboard,
@@ -15,6 +16,7 @@ const pages: Record<PageId, React.ComponentType> = {
   connections: lazy(() => import('./pages/Connections').then((m) => ({ default: m.Connections }))),
   rules: lazy(() => import('./pages/Rules').then((m) => ({ default: m.Rules }))),
   doctor: lazy(() => import('./pages/Doctor').then((m) => ({ default: m.Doctor }))),
+  usage: lazy(() => import('./pages/Usage').then((m) => ({ default: m.Usage }))),
   logs: lazy(() => import('./pages/Logs').then((m) => ({ default: m.Logs }))),
   settings: lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings }))),
 };
@@ -57,6 +59,7 @@ export function App() {
         </Suspense>
       </Shell>
       <CommandPalette />
+      <PanelConsentPrompt />
       <Toaster />
     </TooltipPrimitive.Provider>
   );

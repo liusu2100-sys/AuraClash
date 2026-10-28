@@ -33,6 +33,20 @@ const toast = async (t) => text(t).first().waitFor({ timeout: 4000 });
 await page.goto(base);
 await page.waitForTimeout(2000);
 
+// —— 面板协议：启动时对未决定的订阅弹出一次授权说明 ——
+await step('面板：启动时弹出上报授权说明，可稍后决定', async () => {
+  await text('订阅服务商请求使用统计').waitFor({ timeout: 4000 });
+  await text('始终不会发送').waitFor();
+  await btn('稍后决定').click();
+  await text('订阅服务商请求使用统计').waitFor({ state: 'hidden', timeout: 3000 });
+});
+await step('面板：概览页显示服务商公告并可关闭', async () => {
+  const notices = page.getByTestId('panel-notices');
+  await notices.getByText('十一月线路维护').waitFor({ timeout: 3000 });
+  await notices.getByRole('button', { name: '关闭公告' }).click();
+  await notices.waitFor({ state: 'detached', timeout: 3000 });
+});
+
 // —— 概览 ——
 await step('概览：出口卡片显示出口 IP', async () => {
   await text('103.152.220.18').first().waitFor({ timeout: 4000 });
@@ -249,6 +263,51 @@ await step('设置：复制终端代理命令', async () => {
 await step('设置：检查更新', async () => {
   await btn('检查更新').click();
   await toast('浏览器预览不支持在线更新');
+});
+
+// —— 流量统计与上报授权 ——
+await go('usage');
+await step('流量统计：汇总卡片、趋势图、热力图与排行', async () => {
+  await text('经代理').first().waitFor({ timeout: 4000 });
+  await page.getByRole('img', { name: '流量趋势' }).waitFor();
+  await text('最活跃：').waitFor();
+  for (const t of ['节点', '应用', '分类', '主域名']) await page.getByText(t, { exact: true }).first().waitFor();
+});
+await step('流量统计：切换时间范围与订阅筛选', async () => {
+  await page.getByRole('radio', { name: '今天' }).click();
+  await text('今日每小时流量').waitFor({ timeout: 3000 });
+  await page.getByRole('combobox', { name: '订阅' }).selectOption('p2');
+  await page.getByRole('radio', { name: '30 天' }).click();
+  await text('每日流量').waitFor({ timeout: 3000 });
+  await page.getByRole('combobox', { name: '订阅' }).selectOption('');
+});
+await step('流量统计：授权上报（基础统计）', async () => {
+  await page.getByRole('button', { name: '更改授权' }).click();
+  await text('允许基础统计').first().click();
+  await btn('确定').click();
+  await toast('已授权上报');
+  await page.getByText('基础统计', { exact: true }).first().waitFor();
+});
+await go('profiles');
+await step('订阅卡片：显示上报状态并可立即上报', async () => {
+  const status = page.getByTestId('panel-status');
+  await status.getByText('基础统计').waitFor({ timeout: 3000 });
+  await status.getByRole('button', { name: '立即上报' }).click();
+  await toast('上报成功');
+});
+await step('订阅卡片：改为拒绝上报', async () => {
+  await page.getByTestId('panel-status').getByRole('button', { name: '更改' }).click();
+  await text('不允许').first().click();
+  await btn('确定').click();
+  await toast('已拒绝上报');
+  await page.getByTestId('panel-status').getByText('已拒绝').waitFor();
+});
+await go('usage');
+await step('流量统计：清空本机统计', async () => {
+  page.once('dialog', (d) => d.accept());
+  await btn('清空').click();
+  await toast('已清空流量统计');
+  await text('这段时间还没有流量').waitFor({ timeout: 3000 });
 });
 
 const ignorable = errors.filter((e) => !/Failed to load resource|favicon/.test(e));

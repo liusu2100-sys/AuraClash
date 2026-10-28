@@ -7,7 +7,7 @@ const pages = rest.filter((a) => !a.startsWith('--'));
 const light = rest.includes('--light');
 const mobile = rest.includes('--mobile');
 const base = process.env.URL || 'http://localhost:1420/?mock';
-const NAV = ['dashboard', 'proxies', 'profiles', 'connections', 'rules', 'doctor', 'logs', 'settings'];
+const NAV = ['dashboard', 'proxies', 'profiles', 'connections', 'rules', 'doctor', 'usage', 'logs', 'settings'];
 
 const browser = await chromium.launch();
 const ctx = await browser.newContext({

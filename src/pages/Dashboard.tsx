@@ -10,6 +10,7 @@ import { daysUntil, isBuiltinOutbound, formatBytes, formatRelative, formatSpeed,
 import { aggregateByProcess } from '../lib/analytics';
 import { dialerChain, mainGroup, orderedGroups, PROTOCOL_LABEL, resolveChain, useProxyFocus } from '../lib/proxies';
 import type { IPInfo, ProxyMode } from '../lib/types';
+import { PanelNotices } from '../components/panel';
 
 function ExitCard() {
   const proxies = useApp((s) => s.proxies);
@@ -415,6 +416,7 @@ function GroupQuickList() {
 export function Dashboard() {
   return (
     <div className="grid grid-cols-12 gap-4">
+      <PanelNotices className="col-span-12" />
       <ExitCard />
       <TrafficCard />
       <ProcessCard />

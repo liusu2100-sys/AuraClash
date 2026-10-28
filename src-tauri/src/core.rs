@@ -140,11 +140,14 @@ pub async fn start(state: &AppState) -> Result<CoreStatus, String> {
     });
     let result = spawn_and_wait(state).await;
     Ok(match result {
-        Ok(version) => set_status(state, |s| {
-            s.running = true;
-            s.starting = false;
-            s.version = Some(version);
-        }),
+        Ok(version) => {
+            crate::panel::sync_usage_tag(state).await;
+            set_status(state, |s| {
+                s.running = true;
+                s.starting = false;
+                s.version = Some(version);
+            })
+        }
         Err(e) => {
             stop(state);
             set_status(state, |s| s.error = Some(e.clone()));
@@ -241,6 +244,7 @@ pub async fn reload(state: &AppState) -> Result<CoreStatus, String> {
         set_status(state, |st| st.error = Some(msg.clone()));
         return Err(format!("配置被内核拒绝：{msg}"));
     }
+    crate::panel::sync_usage_tag(state).await;
     Ok(set_status(state, |st| st.error = None))
 }
 

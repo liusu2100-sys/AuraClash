@@ -112,6 +112,8 @@ func main() {
 		os.Exit(1)
 	}
 
+	aura.StartUsage(filepath.Join(C.Path.HomeDir(), "usage"))
+
 	if auraCtl != "" {
 		if err := aura.Serve(auraCtl, secret); err != nil {
 			log.Errorln("[Aura] 扩展 API 启动失败: %s", err.Error())
@@ -126,6 +128,8 @@ func main() {
 	}
 	<-sig
 	executor.Shutdown()
+	aura.Usage.Tick()
+	_ = aura.Usage.Flush()
 }
 
 // watchParentExit 在父进程（AuraClash 界面）异常退出后关闭内核，避免遗留孤儿进程占用端口与 TUN。

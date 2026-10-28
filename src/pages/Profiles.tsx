@@ -31,6 +31,7 @@ import { Flag, NodeName } from '../components/common';
 import { ExtendEditor, NoticeList } from '../components/ExtendEditor';
 import type { Notice } from '../lib/types';
 import { daysUntil, formatBytes, formatRelative } from '../lib/format';
+import { ConsentDialog, PanelStatus } from '../components/panel';
 import type { AuraSubConfig, PipelineReport, Profile, SubSource } from '../lib/types';
 
 const YamlEditor = lazy(() => import('../components/YamlEditor'));
@@ -101,6 +102,7 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
   const { backend, toast, patchSettings } = useApp.getState();
   const [busy, setBusy] = useState<'' | 'update' | 'delete' | 'use'>('');
   const [confirm, setConfirm] = useState(false);
+  const [consent, setConsent] = useState(false);
   const ui = p.userinfo;
   const used = ui ? ui.upload + ui.download : 0;
   const ratio = ui?.total ? used / ui.total : 0;
@@ -128,11 +130,6 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
           <div className="flex items-center gap-2">
             <span className="truncate text-[14px] font-semibold">{p.name}</span>
             {active && <Badge tone="accent">使用中</Badge>}
-          </div>
-          <div className="mt-1 flex items-center gap-1.5 text-[11px] text-subtle">
-            <Badge>{{ remote: '远程订阅', local: '本地', aura: 'AuraSub 聚合' }[p.kind]}</Badge>
-            <span>更新于 {formatRelative(p.updatedAt)}</span>
-            {p.updateMinutes > 0 && <span>· 每 {p.updateMinutes >= 60 ? `${Math.round(p.updateMinutes / 60)} 小时` : `${p.updateMinutes} 分钟`}</span>}
           </div>
         </div>
         <div className="flex shrink-0 items-center">
@@ -176,6 +173,11 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
           </IconButton>
         </div>
       </div>
+      <div className="mt-1 flex flex-wrap whitespace-nowrap items-center gap-1.5 text-[11px] text-subtle">
+        <Badge>{{ remote: '远程订阅', local: '本地', aura: 'AuraSub 聚合' }[p.kind]}</Badge>
+        <span>更新于 {formatRelative(p.updatedAt)}</span>
+        {p.updateMinutes > 0 && <span>· 每 {p.updateMinutes >= 60 ? `${Math.round(p.updateMinutes / 60)} 小时` : `${p.updateMinutes} 分钟`}</span>}
+      </div>
 
       <div className="mt-4 grid grid-cols-3 gap-2 text-center">
         {[
@@ -210,7 +212,9 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
             上次更新失败：{p.lastError}
           </div>
         )}
+        {p.panel && <PanelStatus profile={p} onManage={() => setConsent(true)} />}
       </div>
+      <ConsentDialog profile={p} open={consent} onOpenChange={setConsent} />
 
       <div className="mt-4 flex gap-2 pt-1">
         {!active && (

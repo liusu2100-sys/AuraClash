@@ -107,6 +107,9 @@ export async function createTauriBackend(): Promise<Backend> {
     webdavDelete: (name) => invoke('webdav_delete', { name }),
     refreshTray: () => invoke('refresh_tray'),
     setRelayChain: (name, proxies) => invoke('set_relay_chain', { name, proxies }),
+    setPanelConsent: (id, level) => invoke('set_panel_consent', { id, level }),
+    reportPanel: (id) => invoke('report_panel', { id }),
+    dismissPanelNotice: (id, noticeId) => invoke('dismiss_panel_notice', { id, noticeId }),
     createLocalProfile: (name, content) => invoke('create_local_profile', { name, content }),
     updateProfile: (id) => invoke('update_profile', { id }),
     deleteProfile: (id) => invoke('delete_profile', { id }),
@@ -174,5 +177,11 @@ export async function createTauriBackend(): Promise<Backend> {
     ipInfo: (proxy) => aura('/aura/ipinfo', { proxy }),
     nat: (proxy) => aura('/aura/nat', { proxy }),
     siteTest: (urls, timeoutMs) => aura('/aura/sitetest', { urls, timeoutMs }),
+    usageQuery: (q) => {
+      const params = new URLSearchParams();
+      for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') params.set(k, String(v));
+      return req('aura', `/aura/usage?${params}`);
+    },
+    usageClear: () => req('aura', '/aura/usage', { method: 'DELETE' }),
   };
 }

@@ -5,7 +5,7 @@ use crate::config::{self, MixinInfo, RuleSource};
 use crate::profiles::{self, Profile, AURA_PROFILE_ID};
 use crate::settings::{merge_patch, Settings};
 use crate::state::{AppState, CoreStatus};
-use crate::{core, sysproxy, tray};
+use crate::{core, panel, sysproxy, tray};
 use serde::Serialize;
 use std::fs;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -225,7 +225,12 @@ async fn activate_if_first(app: &AppHandle, id: &str) -> R<()> {
 #[tauri::command]
 pub async fn import_profile(app: AppHandle, url: String, name: Option<String>, allow_insecure: Option<bool>) -> R<Profile> {
     let state = app.state::<AppState>();
-    let opts = profiles::FetchOptions { user_agent: state.settings().sub_user_agent, allow_insecure: allow_insecure.unwrap_or(false), via: String::new() };
+    let opts = profiles::FetchOptions {
+        user_agent: state.settings().sub_user_agent,
+        allow_insecure: allow_insecure.unwrap_or(false),
+        via: String::new(),
+        device_id: Some(panel::device_id(&state, &url)),
+    };
     let f = profiles::fetch_opts(&url, proxy_port(&state), &opts).await?;
     let text = profiles::normalize_profile(&f.body)?;
     let fallback = url::Url::parse(url.trim()).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "远程订阅".into());
@@ -239,6 +244,7 @@ pub async fn import_profile(app: AppHandle, url: String, name: Option<String>, a
         update_minutes: f.update_hours.map(|h| h * 60).unwrap_or(0),
         allow_insecure: allow_insecure.unwrap_or(false),
         home_url: f.home_url.unwrap_or_default(),
+        panel: panel::refresh_link(None, f.panel),
         ..Default::default()
     };
     fill_stats(&mut p, &text);
@@ -273,7 +279,8 @@ pub async fn update_profile_inner(app: &AppHandle, id: &str) -> R<Profile> {
         let mut cfg = state.aurasub.lock().unwrap().clone();
         build_aurasub_profile(&state, &mut cfg).await.map(|(text, _)| text)
     } else if p.kind == "remote" {
-        let opts = profiles::FetchOptions::for_profile(&p, &state.settings().sub_user_agent);
+        let mut opts = profiles::FetchOptions::for_profile(&p, &state.settings().sub_user_agent);
+        opts.device_id = Some(panel::device_id(&state, &p.url));
         match profiles::fetch_opts(&p.url, proxy_port(&state), &opts).await {
             Ok(f) => {
                 if f.userinfo.is_some() {
@@ -282,6 +289,7 @@ pub async fn update_profile_inner(app: &AppHandle, id: &str) -> R<Profile> {
                 if let Some(u) = f.home_url {
                     p.home_url = u;
                 }
+                p.panel = panel::refresh_link(p.panel.take(), f.panel);
                 profiles::normalize_profile(&f.body)
             }
             Err(e) => Err(e),
@@ -759,4 +767,53 @@ pub async fn set_relay_chain(app: AppHandle, name: String, proxies: Vec<String>)
     }
     let value = serde_json::to_value(&chains).map_err(|e| e.to_string())?;
     apply_patch(&app, serde_json::json!({ "chains": value })).await.map(|_| ())
+}
+
+/// 设置面板上报授权：basic / full / denied
+#[tauri::command]
+pub async fn set_panel_consent(app: AppHandle, id: String, level: String) -> R<Profile> {
+    if ![panel::consent::BASIC, panel::consent::FULL, panel::consent::DENIED].contains(&level.as_str()) {
+        return Err("无效的授权级别".into());
+    }
+    let state = app.state::<AppState>();
+    let p = {
+        let mut idx = state.profiles.lock().unwrap();
+        let p = idx.items.iter_mut().find(|p| p.id == id).ok_or("配置不存在")?;
+        let link = p.panel.as_mut().ok_or("该订阅不支持上报")?;
+        if link.consent != level {
+            link.consent = level.clone();
+            link.consented_at = profiles::now();
+            link.cursor = 0;
+            link.last_report_at = 0;
+            link.last_error = None;
+        }
+        p.clone()
+    };
+    state.save_profiles()?;
+    emit_profiles(&app);
+    // 授权后立即上报一次，确认通道可用并取回公告
+    if p.panel.as_ref().is_some_and(|l| l.reporting()) && core::is_alive(&state) {
+        return Ok(panel::report(&app, &id).await.unwrap_or(p));
+    }
+    Ok(p)
+}
+
+#[tauri::command]
+pub async fn report_panel(app: AppHandle, id: String) -> R<Profile> {
+    panel::report(&app, &id).await
+}
+
+#[tauri::command]
+pub fn dismiss_panel_notice(app: AppHandle, id: String, notice_id: String) -> R<()> {
+    let state = app.state::<AppState>();
+    {
+        let mut idx = state.profiles.lock().unwrap();
+        let link = idx.items.iter_mut().find(|p| p.id == id).and_then(|p| p.panel.as_mut()).ok_or("配置不存在")?;
+        if !link.dismissed.contains(&notice_id) {
+            link.dismissed.push(notice_id);
+        }
+    }
+    state.save_profiles()?;
+    emit_profiles(&app);
+    Ok(())
 }
