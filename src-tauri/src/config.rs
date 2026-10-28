@@ -1,0 +1,484 @@
+//! 运行时配置流水线：订阅配置 → 覆写模块（Mixin）→ 用户规则 → 运行参数。
+//! 同时生成“规则序号 → 来源”映射，供连接回溯定位规则出处。
+
+use crate::aurasub::template;
+use crate::extend::{self, Notice};
+use crate::settings::{DnsOverride, Settings};
+use serde::Serialize;
+use serde_yaml::{Mapping, Value};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MixinInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub category: &'static str,
+}
+
+pub const MIXINS: &[MixinInfo] = &[
+    MixinInfo { id: "sniffer", name: "域名嗅探", description: "从 TLS/HTTP/QUIC 握手中还原真实域名，让纯 IP 连接也能按域名分流，并在连接列表中显示 SNI", category: "分流" },
+    MixinInfo { id: "dns-guard", name: "DNS 防泄漏", description: "国内域名走国内 DoH，海外域名经代理解析，配合 Fake-IP 阻止 DNS 请求暴露给本地运营商", category: "隐私" },
+    MixinInfo { id: "block-quic", name: "QUIC 降级", description: "拒绝 UDP 443，强制浏览器回落到 TCP，规避运营商对 QUIC 的限速与 QoS", category: "性能" },
+    MixinInfo { id: "block-stun", name: "WebRTC 防泄漏", description: "拦截 STUN 端口（3478/19302），防止网页通过 WebRTC 获取真实 IP", category: "隐私" },
+    MixinInfo { id: "ad-block", name: "广告拦截", description: "使用 GEOSITE category-ads-all 拦截常见广告与追踪域名", category: "隐私" },
+    MixinInfo { id: "lan-direct", name: "局域网直连", description: "私有网段与 .local 域名始终直连，保证投屏、NAS、打印机可用", category: "分流" },
+    MixinInfo { id: "geo-mirror", name: "GEO 数据镜像", description: "GeoIP/GeoSite 数据改从 jsDelivr 镜像下载，提升国内首次启动成功率", category: "性能" },
+];
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleSource {
+    /// user / mixin / profile
+    pub origin: String,
+    /// mixin 名称或配置名称
+    pub label: String,
+    /// 在配置文件中的行号（从 1 开始），仅 profile 规则有
+    pub line: Option<usize>,
+    /// 用户规则在 user_rules 中的下标
+    pub user_index: Option<usize>,
+}
+
+pub struct BuildOutput {
+    pub config: Mapping,
+    pub rule_sources: Vec<RuleSource>,
+    pub notices: Vec<Notice>,
+}
+
+/// 参与构建的扩展内容（空字符串表示没有）
+#[derive(Default, Clone, Copy)]
+pub struct Extends<'a> {
+    pub global_merge: &'a str,
+    pub global_script: &'a str,
+    pub profile_merge: &'a str,
+    pub profile_script: &'a str,
+}
+
+fn mixin_rules(id: &str) -> Vec<String> {
+    match id {
+        "block-quic" => vec!["AND,((NETWORK,UDP),(DST-PORT,443)),REJECT".into()],
+        "block-stun" => vec![
+            "AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT".into(),
+            "AND,((NETWORK,UDP),(DST-PORT,19302)),REJECT".into(),
+        ],
+        "ad-block" => vec!["GEOSITE,category-ads-all,REJECT".into()],
+        "lan-direct" => vec![
+            "DOMAIN-SUFFIX,local,DIRECT".into(),
+            "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve".into(),
+            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve".into(),
+            "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve".into(),
+            "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve".into(),
+            "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve".into(),
+            "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve".into(),
+            "IP-CIDR6,fe80::/10,DIRECT,no-resolve".into(),
+        ],
+        _ => vec![],
+    }
+}
+
+fn mixin_name(id: &str) -> String {
+    MIXINS.iter().find(|m| m.id == id).map(|m| m.name.to_string()).unwrap_or_else(|| id.to_string())
+}
+
+/// 规范化单条规则文本，用于在原始文件中定位行号。
+fn normalize_rule(s: &str) -> String {
+    let s = s.trim().trim_start_matches('-').trim();
+    let s = s.split(" #").next().unwrap_or(s).trim();
+    let s = s.trim_matches(|c| c == '\'' || c == '"');
+    s.split(',').map(|p| p.trim()).collect::<Vec<_>>().join(",")
+}
+
+/// 在配置原文中为每条规则查找行号（同名规则按出现顺序依次对应）。
+pub fn locate_rule_lines(text: &str, rules: &[String]) -> Vec<Option<usize>> {
+    let mut in_rules = false;
+    let mut candidates: Vec<(usize, String)> = vec![];
+    for (i, line) in text.lines().enumerate() {
+        if !line.starts_with(' ') && !line.starts_with('\t') && !line.starts_with('-') && !line.trim().is_empty() {
+            in_rules = line.trim_end().starts_with("rules:");
+            continue;
+        }
+        if in_rules && line.trim_start().starts_with('-') {
+            candidates.push((i + 1, normalize_rule(line)));
+        }
+    }
+    let mut used = vec![false; candidates.len()];
+    rules
+        .iter()
+        .map(|r| {
+            let key = normalize_rule(r);
+            let pos = candidates.iter().enumerate().position(|(i, (_, c))| !used[i] && *c == key)?;
+            used[pos] = true;
+            Some(candidates[pos].0)
+        })
+        .collect()
+}
+
+fn first_group_name(cfg: &Mapping) -> Option<String> {
+    cfg.get("proxy-groups")?
+        .as_sequence()?
+        .iter()
+        .find_map(|g| g.get("name").and_then(|n| n.as_str()).map(String::from))
+}
+
+fn rule_list(cfg: &Mapping) -> Vec<String> {
+    cfg.get("rules")
+        .and_then(|v| v.as_sequence())
+        .map(|s| s.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+/// 构建最终运行配置（无扩展）。
+pub fn build_runtime(profile: Option<(&str, &str)>, settings: &Settings) -> Result<BuildOutput, String> {
+    build_runtime_ext(profile, Extends::default(), settings)
+}
+
+/// 构建最终运行配置，执行顺序与 Clash Verge Rev 一致：
+/// 订阅 → 全局扩展配置 → 全局扩展脚本 → 订阅扩展配置 → 订阅扩展脚本 → 应用设置写回 → 覆写模块与我的规则。
+pub fn build_runtime_ext(profile: Option<(&str, &str)>, ext: Extends, settings: &Settings) -> Result<BuildOutput, String> {
+    let (mut cfg, profile_text, profile_name) = match profile {
+        Some((text, name)) => {
+            let v: Value = serde_yaml::from_str(text).map_err(|e| format!("配置文件不是有效的 YAML：{e}"))?;
+            match v {
+                Value::Mapping(m) => (m, text, name),
+                Value::Null => (Mapping::new(), text, name),
+                _ => return Err("配置文件顶层必须是键值结构".into()),
+            }
+        }
+        None => (Mapping::new(), "", "空配置"),
+    };
+
+    // 记录扩展执行前的订阅规则及其行号，用于规则来源标注
+    let original_rules = rule_list(&cfg);
+    let original_lines = locate_rule_lines(profile_text, &original_rules);
+
+    let mut notices = vec![];
+    let global_added = extend::apply_merge(&mut cfg, ext.global_merge, "全局扩展配置", &mut notices)?;
+    cfg = extend::run_script(&cfg, ext.global_script, profile_name, "全局扩展脚本", &mut notices)?;
+    let profile_added = extend::apply_merge(&mut cfg, ext.profile_merge, "订阅扩展配置", &mut notices)?;
+    cfg = extend::run_script(&cfg, ext.profile_script, profile_name, "订阅扩展脚本", &mut notices)?;
+
+    apply_chains(&mut cfg, &settings.chains, &mut notices);
+
+    // 控制器由启动参数接管，去掉配置中的同类字段避免冲突或暴露端口
+    for k in [
+        "external-controller",
+        "external-controller-tls",
+        "external-controller-unix",
+        "external-controller-pipe",
+        "external-controller-cors",
+        "external-ui",
+        "external-ui-url",
+        "external-ui-name",
+        "secret",
+        "port",
+        "socks-port",
+        "redir-port",
+        "tproxy-port",
+    ] {
+        cfg.remove(k);
+    }
+
+    cfg.insert("mixed-port".into(), Value::from(settings.mixed_port));
+    for (key, port) in [("socks-port", settings.socks_port), ("port", settings.http_port), ("redir-port", settings.redir_port), ("tproxy-port", settings.tproxy_port)] {
+        if port > 0 {
+            cfg.insert(key.into(), Value::from(port));
+        }
+    }
+    cfg.insert("allow-lan".into(), settings.allow_lan.into());
+    if settings.allow_lan {
+        cfg.insert("bind-address".into(), "*".into());
+    }
+    cfg.insert("ipv6".into(), settings.ipv6.into());
+    cfg.insert("mode".into(), settings.mode.clone().into());
+    cfg.insert("log-level".into(), settings.log_level.clone().into());
+    cfg.insert("find-process-mode".into(), if settings.process_lookup { "always" } else { "off" }.into());
+    cfg.insert("unified-delay".into(), settings.unified_delay.into());
+    cfg.insert("tcp-concurrent".into(), settings.tcp_concurrent.into());
+    let mut profile_opts = Mapping::new();
+    profile_opts.insert("store-selected".into(), true.into());
+    profile_opts.insert("store-fake-ip".into(), true.into());
+    cfg.insert("profile".into(), Value::Mapping(profile_opts));
+
+    let enabled = |id: &str| settings.mixins.iter().any(|m| m == id);
+    if enabled("sniffer") {
+        cfg.insert("sniffer".into(), template::default_sniffer());
+    }
+    if enabled("geo-mirror") {
+        cfg.insert("geox-url".into(), template::geox_url());
+    }
+    // DNS 覆写优先于「DNS 防泄漏」模块
+    if settings.dns.enabled {
+        cfg.insert("dns".into(), dns_override(&settings.dns, settings.ipv6));
+    } else if enabled("dns-guard") {
+        let group = first_group_name(&cfg).unwrap_or_else(|| "DIRECT".into());
+        cfg.insert("dns".into(), template::default_dns(&group));
+    }
+
+    // TUN：保留扩展中设置的非接管字段（如 gso），接管字段由设置写入
+    let mut tun = cfg.get("tun").and_then(|t| t.as_mapping()).cloned().unwrap_or_default();
+    let t = &settings.tun;
+    tun.insert("enable".into(), settings.tun_enabled.into());
+    tun.insert("stack".into(), settings.tun_stack.clone().into());
+    tun.insert("auto-route".into(), t.auto_route.into());
+    tun.insert("strict-route".into(), t.strict_route.into());
+    tun.insert("auto-detect-interface".into(), t.auto_detect_interface.into());
+    tun.insert("dns-hijack".into(), Value::Sequence(t.dns_hijack.iter().map(|s| Value::from(s.as_str())).collect()));
+    for k in ["device", "mtu", "route-exclude-address", "auto-redirect"] {
+        tun.remove(k);
+    }
+    if !t.device.trim().is_empty() {
+        tun.insert("device".into(), t.device.trim().into());
+    }
+    if t.mtu > 0 {
+        tun.insert("mtu".into(), Value::from(t.mtu));
+    }
+    if !t.route_exclude_address.is_empty() {
+        tun.insert("route-exclude-address".into(), Value::Sequence(t.route_exclude_address.iter().map(|s| Value::from(s.as_str())).collect()));
+    }
+    if cfg!(target_os = "linux") && t.auto_route {
+        tun.insert("auto-redirect".into(), true.into());
+    }
+    cfg.insert("tun".into(), Value::Mapping(tun));
+    if settings.tun_enabled {
+        // TUN 必须配合内置 DNS 才能接管解析
+        let dns_enabled = cfg.get("dns").and_then(|d| d.get("enable")).and_then(|v| v.as_bool()).unwrap_or(false);
+        if !dns_enabled {
+            let group = first_group_name(&cfg).unwrap_or_else(|| "DIRECT".into());
+            cfg.insert("dns".into(), template::default_dns(&group));
+        }
+    }
+    if !settings.ipv6 {
+        if let Some(Value::Mapping(dns)) = cfg.get_mut("dns") {
+            dns.insert("ipv6".into(), false.into());
+        }
+    }
+
+    // 规则拼接：我的规则 → 覆写模块规则 → 订阅（经扩展处理后）的规则
+    let final_profile_rules = rule_list(&cfg);
+    let profile_has_rules = !final_profile_rules.is_empty();
+    let mut rules: Vec<String> = vec![];
+    let mut sources: Vec<RuleSource> = vec![];
+    for (i, r) in settings.user_rules.iter().enumerate() {
+        rules.push(r.clone());
+        sources.push(RuleSource { origin: "user".into(), label: "我的规则".into(), line: None, user_index: Some(i) });
+    }
+    for m in MIXINS {
+        if !enabled(m.id) {
+            continue;
+        }
+        for r in mixin_rules(m.id) {
+            rules.push(r);
+            sources.push(RuleSource { origin: "mixin".into(), label: mixin_name(m.id), line: None, user_index: None });
+        }
+    }
+    // 依次在“订阅原文 → 订阅扩展 → 全局扩展”中认领每条规则，认领不到的视为脚本生成
+    let mut pools: Vec<(String, String, Vec<(String, Option<usize>)>)> = vec![
+        ("profile".into(), profile_name.to_string(), original_rules.iter().cloned().zip(original_lines).collect()),
+        ("extend".into(), "订阅扩展配置".into(), profile_added.into_iter().map(|r| (r, None)).collect()),
+        ("extend".into(), "全局扩展配置".into(), global_added.into_iter().map(|r| (r, None)).collect()),
+    ];
+    for r in final_profile_rules {
+        let key = normalize_rule(&r);
+        let mut src = RuleSource { origin: "script".into(), label: "扩展脚本".into(), line: None, user_index: None };
+        for (origin, label, pool) in pools.iter_mut() {
+            if let Some(pos) = pool.iter().position(|(c, _)| normalize_rule(c) == key) {
+                let (_, line) = pool.remove(pos);
+                src = RuleSource { origin: origin.clone(), label: label.clone(), line, user_index: None };
+                break;
+            }
+        }
+        rules.push(r);
+        sources.push(src);
+    }
+    if !profile_has_rules {
+        rules.push("MATCH,DIRECT".into());
+        sources.push(RuleSource { origin: "profile".into(), label: profile_name.to_string(), line: None, user_index: None });
+    }
+    cfg.insert("rules".into(), Value::Sequence(rules.into_iter().map(Value::String).collect()));
+
+    Ok(BuildOutput { config: cfg, rule_sources: sources, notices })
+}
+
+/// 把链路 [h1, h2, …, hn] 展开为 dialer-proxy 串联的节点副本，并生成同名选择组。
+/// h1 可为节点或策略组；h2..hn 必须是配置 proxies 中的具体节点。
+pub fn apply_chains(cfg: &mut Mapping, chains: &[crate::settings::ProxyChain], notices: &mut Vec<Notice>) {
+    for chain in chains {
+        let name = chain.name.trim();
+        if name.is_empty() || chain.proxies.len() < 2 {
+            continue;
+        }
+        let find = |cfg: &Mapping, n: &str| -> Option<Mapping> {
+            cfg.get("proxies")?.as_sequence()?.iter().filter_map(|p| p.as_mapping()).find(|p| p.get("name").and_then(|v| v.as_str()) == Some(n)).cloned()
+        };
+        let mut prev = chain.proxies[0].clone();
+        let mut copies = vec![];
+        let mut ok = true;
+        for hop in &chain.proxies[1..] {
+            let Some(mut node) = find(cfg, hop) else {
+                notices.push(Notice { scope: "链式代理".into(), level: "warn".into(), message: format!("链路「{name}」中的「{hop}」不是配置中的具体节点（可能来自代理集合），已跳过该链路") });
+                ok = false;
+                break;
+            };
+            let copy_name = format!("{name} › {hop}");
+            node.insert("name".into(), copy_name.clone().into());
+            node.insert("dialer-proxy".into(), prev.clone().into());
+            copies.push(Value::Mapping(node));
+            prev = copy_name;
+        }
+        if !ok {
+            continue;
+        }
+        if let Some(Value::Sequence(list)) = cfg.get_mut("proxies") {
+            list.extend(copies);
+        }
+        let mut group = Mapping::new();
+        group.insert("name".into(), name.into());
+        group.insert("type".into(), "select".into());
+        group.insert("proxies".into(), Value::Sequence(vec![prev.into()]));
+        let groups = cfg.entry("proxy-groups".into()).or_insert_with(|| Value::Sequence(vec![]));
+        if let Value::Sequence(list) = groups {
+            list.retain(|g| g.get("name").and_then(|v| v.as_str()) != Some(name));
+            list.push(Value::Mapping(group));
+        }
+    }
+}
+
+/// 由 DNS 覆写设置生成 dns 段
+pub fn dns_override(d: &DnsOverride, ipv6: bool) -> Value {
+    let list = |v: &Vec<String>| Value::Sequence(v.iter().filter(|s| !s.trim().is_empty()).map(|s| Value::from(s.trim())).collect());
+    let mut m = Mapping::new();
+    m.insert("enable".into(), true.into());
+    m.insert("ipv6".into(), ipv6.into());
+    m.insert("enhanced-mode".into(), d.enhanced_mode.clone().into());
+    m.insert("fake-ip-range".into(), d.fake_ip_range.clone().into());
+    if !d.fake_ip_range6.trim().is_empty() {
+        m.insert("fake-ip-range6".into(), d.fake_ip_range6.trim().into());
+    }
+    m.insert("fake-ip-filter".into(), list(&d.fake_ip_filter));
+    m.insert("default-nameserver".into(), list(&d.default_nameserver));
+    m.insert("nameserver".into(), list(&d.nameserver));
+    for (k, v) in [("fallback", &d.fallback), ("proxy-server-nameserver", &d.proxy_server_nameserver), ("direct-nameserver", &d.direct_nameserver)] {
+        if v.iter().any(|s| !s.trim().is_empty()) {
+            m.insert(k.into(), list(v));
+        }
+    }
+    if !d.nameserver_policy.is_empty() {
+        let mut p = Mapping::new();
+        for (k, v) in &d.nameserver_policy {
+            p.insert(k.as_str().into(), list(v));
+        }
+        m.insert("nameserver-policy".into(), Value::Mapping(p));
+    }
+    m.insert("respect-rules".into(), d.respect_rules.into());
+    m.insert("use-hosts".into(), d.use_hosts.into());
+    m.insert("use-system-hosts".into(), d.use_system_hosts.into());
+    Value::Mapping(m)
+}
+
+/// 校验用户规则的基本格式：类型,内容,策略[,参数]
+pub fn validate_rule(rule: &str) -> Result<String, String> {
+    let rule = rule.trim();
+    let parts: Vec<&str> = rule.split(',').map(|s| s.trim()).collect();
+    if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
+        return Err("规则格式应为：类型,内容,策略组（如 DOMAIN-SUFFIX,example.com,DIRECT）".into());
+    }
+    if parts[0].eq_ignore_ascii_case("MATCH") && parts.len() == 2 {
+        return Ok(parts.join(","));
+    }
+    if parts.len() < 3 {
+        return Err("缺少目标策略组".into());
+    }
+    Ok(parts.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROFILE: &str = "mixed-port: 7890\nexternal-controller: 0.0.0.0:9090\nsecret: leak\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [DIRECT]}\nrules:\n  - DOMAIN-SUFFIX,google.com,Proxy\n  - 'DOMAIN,a.com,DIRECT'\n  - DOMAIN-SUFFIX,google.com,Proxy\n  - MATCH,Proxy\n";
+
+    #[test]
+    fn builds_with_sources() {
+        let mut s = Settings::default();
+        s.user_rules = vec!["DOMAIN,claude.ai,Proxy".into()];
+        s.mixins = vec!["block-quic".into()];
+        let out = build_runtime(Some((PROFILE, "测试")), &s).unwrap();
+        let cfg = &out.config;
+        assert!(cfg.get("external-controller").is_none());
+        assert!(cfg.get("secret").is_none());
+        assert_eq!(cfg.get("mixed-port").unwrap().as_u64(), Some(7899));
+        let rules = rule_list(cfg);
+        assert_eq!(rules[0], "DOMAIN,claude.ai,Proxy");
+        assert!(rules[1].starts_with("AND,"));
+        assert_eq!(rules.len(), 6);
+        assert_eq!(out.rule_sources[0].origin, "user");
+        assert_eq!(out.rule_sources[1].origin, "mixin");
+        assert_eq!(out.rule_sources[2].line, Some(7));
+        assert_eq!(out.rule_sources[3].line, Some(8));
+        assert_eq!(out.rule_sources[4].line, Some(9));
+        assert_eq!(out.rule_sources[5].line, Some(10));
+    }
+
+    #[test]
+    fn tun_forces_dns() {
+        let mut s = Settings::default();
+        s.tun_enabled = true;
+        let out = build_runtime(Some((PROFILE, "测试")), &s).unwrap();
+        assert_eq!(out.config.get("dns").unwrap().get("enable").unwrap().as_bool(), Some(true));
+        assert_eq!(out.config.get("tun").unwrap().get("enable").unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn empty_profile_is_direct() {
+        let out = build_runtime(None, &Settings::default()).unwrap();
+        assert_eq!(rule_list(&out.config).last().unwrap(), "MATCH,DIRECT");
+    }
+
+    #[test]
+    fn extends_and_sources() {
+        let mut s = Settings::default();
+        s.mixins = vec![];
+        s.socks_port = 7891;
+        s.tcp_concurrent = false;
+        s.tun.mtu = 1400;
+        s.tun.device = "aura0".into();
+        s.dns.enabled = true;
+        let ext = Extends {
+            global_merge: "append-rules: ['DOMAIN,global.com,DIRECT']\nsocks-port: 1\n",
+            global_script: "",
+            profile_merge: "prepend-rules: ['DOMAIN,profile.com,DIRECT']\n",
+            profile_script: "function main(c, n) { c.rules.splice(1, 0, 'DOMAIN,script.com,DIRECT'); return c }",
+        };
+        let out = build_runtime_ext(Some((PROFILE, "测试")), ext, &s).unwrap();
+        let rules = rule_list(&out.config);
+        assert_eq!(rules[0], "DOMAIN,profile.com,DIRECT");
+        assert_eq!(rules[1], "DOMAIN,script.com,DIRECT");
+        assert_eq!(rules.last().unwrap(), "DOMAIN,global.com,DIRECT");
+        let origins: Vec<(&str, &str)> = out.rule_sources.iter().map(|r| (r.origin.as_str(), r.label.as_str())).collect();
+        assert_eq!(origins[0], ("extend", "订阅扩展配置"));
+        assert_eq!(origins[1], ("script", "扩展脚本"));
+        assert_eq!(origins[2].0, "profile");
+        assert_eq!(out.rule_sources[2].line, Some(7));
+        assert_eq!(origins.last().unwrap(), &("extend", "全局扩展配置"));
+        assert_eq!(out.config["socks-port"].as_u64(), Some(7891), "端口以应用设置为准");
+        assert_eq!(out.config["tcp-concurrent"].as_bool(), Some(false));
+        assert_eq!(out.config["tun"]["mtu"].as_u64(), Some(1400));
+        assert_eq!(out.config["tun"]["device"].as_str(), Some("aura0"));
+        assert_eq!(out.config["dns"]["nameserver"][0].as_str(), Some("https://dns.alidns.com/dns-query"));
+        assert!(out.notices.iter().any(|n| n.message.contains("socks-port")));
+    }
+
+    #[test]
+    fn extension_errors_surface() {
+        let ext = Extends { profile_script: "function main(c) { return c.nope.x }", ..Default::default() };
+        let e = build_runtime_ext(Some((PROFILE, "测试")), ext, &Settings::default()).err().unwrap();
+        assert!(e.contains("订阅扩展脚本"), "{e}");
+    }
+
+    #[test]
+    fn rule_validation() {
+        assert_eq!(validate_rule(" DOMAIN , a.com , DIRECT ").unwrap(), "DOMAIN,a.com,DIRECT");
+        assert!(validate_rule("DOMAIN,a.com").is_err());
+        assert!(validate_rule("MATCH,DIRECT").is_ok());
+    }
+}

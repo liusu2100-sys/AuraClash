@@ -1,0 +1,376 @@
+// 全局状态：连接后端、订阅实时流、缓存代理/规则/配置数据
+
+import { create } from 'zustand';
+import { getBackend, type Backend, type Unsubscribe } from '../lib/backend';
+import { withSpeeds } from '../lib/analytics';
+import type {
+  Connection,
+  CoreStatus,
+  LiveConnection,
+  LogEntry,
+  ProbeResult,
+  Profile,
+  ProxyItem,
+  ProxyMode,
+  RuleItem,
+  RuleSource,
+  RuntimeInfo,
+  Settings,
+} from '../lib/types';
+
+export type PageId = 'dashboard' | 'proxies' | 'profiles' | 'connections' | 'rules' | 'logs' | 'doctor' | 'settings';
+
+export interface Toast {
+  id: number;
+  kind: 'success' | 'error' | 'info';
+  text: string;
+}
+
+const HISTORY = 90;
+const PROBE_KEY = 'aura.probes.v1';
+
+function loadProbes(): Record<string, { at: number; results: ProbeResult[] }> {
+  try {
+    return JSON.parse(localStorage.getItem(PROBE_KEY) ?? '{}');
+  } catch {
+    return {};
+  }
+}
+
+function saveProbes(v: Record<string, { at: number; results: ProbeResult[] }>) {
+  try {
+    localStorage.setItem(PROBE_KEY, JSON.stringify(v));
+  } catch {
+    // 存储不可用时忽略
+  }
+}
+
+interface AppStore {
+  backend: Backend | null;
+  ready: boolean;
+  bootError: string | null;
+  info: RuntimeInfo | null;
+  settings: Settings | null;
+  status: CoreStatus;
+  page: PageId;
+  paletteOpen: boolean;
+
+  proxies: Record<string, ProxyItem>;
+  testing: Set<string>;
+  probes: Record<string, { at: number; results: ProbeResult[] }>;
+  probing: Set<string>;
+
+  traffic: { up: number[]; down: number[] };
+  totals: { up: number; down: number };
+  memory: number;
+  conns: LiveConnection[];
+  closed: LiveConnection[];
+  connsPaused: boolean;
+
+  rules: RuleItem[];
+  ruleSources: RuleSource[];
+  profiles: Profile[];
+
+  logs: LogEntry[];
+  logLevel: string;
+  logsPaused: boolean;
+
+  toasts: Toast[];
+  /** 待确认的 clash://install-config 导入 */
+  pendingImport: { url: string; name?: string } | null;
+  setPendingImport(v: { url: string; name?: string } | null): void;
+
+  boot(): Promise<void>;
+  go(page: PageId): void;
+  setPalette(open: boolean): void;
+  toast(kind: Toast['kind'], text: string): void;
+  dismiss(id: number): void;
+
+  refreshProxies(): Promise<void>;
+  selectProxy(group: string, name: string): Promise<void>;
+  testNodes(names: string[]): Promise<void>;
+  testGroup(group: string): Promise<void>;
+  probe(names: string[]): Promise<void>;
+
+  setMode(mode: ProxyMode): Promise<void>;
+  patchSettings(patch: Partial<Settings>): Promise<boolean>;
+  refreshProfiles(): Promise<void>;
+  refreshRules(): Promise<void>;
+  setConnsPaused(v: boolean): void;
+  setLogLevel(level: string): void;
+  setLogsPaused(v: boolean): void;
+  clearLogs(): void;
+}
+
+let streams: Unsubscribe[] = [];
+let logStream: Unsubscribe | null = null;
+let prevConns = new Map<string, Connection>();
+let prevAt = 0;
+let toastSeq = 0;
+
+export const useApp = create<AppStore>((set, get) => ({
+  backend: null,
+  ready: false,
+  bootError: null,
+  info: null,
+  settings: null,
+  status: { running: false, starting: true },
+  page: 'dashboard',
+  paletteOpen: false,
+
+  proxies: {},
+  testing: new Set(),
+  probes: loadProbes(),
+  probing: new Set(),
+
+  traffic: { up: Array(HISTORY).fill(0), down: Array(HISTORY).fill(0) },
+  totals: { up: 0, down: 0 },
+  memory: 0,
+  conns: [],
+  closed: [],
+  connsPaused: false,
+
+  rules: [],
+  ruleSources: [],
+  profiles: [],
+
+  logs: [],
+  logLevel: 'info',
+  logsPaused: false,
+
+  toasts: [],
+  pendingImport: null,
+  setPendingImport: (v) => set({ pendingImport: v }),
+
+  async boot() {
+    try {
+      const b = await getBackend();
+      const [info, settings, profiles] = await Promise.all([b.runtimeInfo(), b.getSettings(), b.listProfiles()]);
+      set({ backend: b, info, settings, status: info.status, profiles, ready: true });
+
+      b.onEvent<Settings>('settings-changed', (s) => set({ settings: s }));
+      b.onEvent<CoreStatus>('core-status', (st) => {
+        const wasRunning = get().status.running;
+        set({ status: st });
+        if (st.running && !wasRunning) {
+          void get().refreshProxies();
+          void get().refreshRules();
+        }
+      });
+      b.onEvent<Profile[]>('profiles-changed', (p) => set({ profiles: p }));
+      b.onEvent<string>('core-error', (e) => get().toast('error', String(e)));
+      b.onEvent('proxies-changed', () => void get().refreshProxies());
+      b.onEvent<string>('copy-text', (text) => {
+        void navigator.clipboard.writeText(text).then(
+          () => get().toast('success', '已复制终端代理命令'),
+          () => get().toast('info', text),
+        );
+      });
+      b.onEvent<{ url: string; name?: string }>('deep-link-import', (v) => set({ pendingImport: v, page: 'profiles' }));
+      b.onEvent('hotkey-test-latency', () => {
+        const p = get().proxies;
+        const main = Object.values(p).find((g) => g.type === 'Selector' && g.name !== 'GLOBAL');
+        if (main?.all) void get().testNodes(main.all.filter((n) => p[n] && !p[n].all));
+      });
+      b.onEvent('sysproxy-restored', () => get().toast('info', '系统代理被其他程序修改，已自动恢复'));
+
+      startStreams(b);
+      // 启动 8 秒后静默检查更新
+      if (b.kind === 'tauri' && settings.autoCheckUpdate) {
+        setTimeout(() => {
+          void import('@tauri-apps/plugin-updater')
+            .then(({ check }) => check())
+            .then((u) => u && get().toast('info', `发现新版本 ${u.version}，可在「设置 → 关于」中更新`))
+            .catch(() => undefined);
+        }, 8000);
+      }
+      // 内核可能仍在启动，轮询状态直至就绪
+      const poll = async () => {
+        const st = await b.coreStatus();
+        set({ status: st });
+        if (st.running) {
+          void get().refreshProxies();
+          void get().refreshRules();
+        } else if (st.starting) setTimeout(poll, 800);
+      };
+      void poll();
+    } catch (e) {
+      set({ bootError: String(e) });
+    }
+  },
+
+  go: (page) => set({ page, paletteOpen: false }),
+  setPalette: (open) => set({ paletteOpen: open }),
+  toast(kind, text) {
+    const id = ++toastSeq;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text }] }));
+    setTimeout(() => get().dismiss(id), kind === 'error' ? 6000 : 3200);
+  },
+  dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+
+  async refreshProxies() {
+    const b = get().backend;
+    if (!b) return;
+    try {
+      set({ proxies: await b.getProxies() });
+    } catch {
+      // 内核未就绪
+    }
+  },
+  async selectProxy(group, name) {
+    const b = get().backend;
+    if (!b) return;
+    set((s) => ({ proxies: { ...s.proxies, [group]: { ...s.proxies[group], now: name } } }));
+    try {
+      await b.selectProxy(group, name);
+    } catch (e) {
+      get().toast('error', `切换失败：${e}`);
+    }
+    void get().refreshProxies();
+  },
+  async testNodes(names) {
+    const b = get().backend;
+    const url = get().settings?.testUrl ?? 'https://www.gstatic.com/generate_204';
+    if (!b) return;
+    set((s) => ({ testing: new Set([...s.testing, ...names]) }));
+    const queue = [...names];
+    const worker = async () => {
+      while (queue.length) {
+        const n = queue.shift()!;
+        await b.testDelay(n, url);
+        set((s) => {
+          const t = new Set(s.testing);
+          t.delete(n);
+          return { testing: t };
+        });
+      }
+    };
+    await Promise.all(Array.from({ length: 8 }, worker));
+    await get().refreshProxies();
+  },
+  async testGroup(group) {
+    const b = get().backend;
+    const url = get().settings?.testUrl ?? 'https://www.gstatic.com/generate_204';
+    if (!b) return;
+    const members = get().proxies[group]?.all ?? [];
+    set((s) => ({ testing: new Set([...s.testing, ...members]) }));
+    await b.testGroup(group, url);
+    set({ testing: new Set() });
+    await get().refreshProxies();
+  },
+  async probe(names) {
+    const b = get().backend;
+    if (!b || names.length === 0) return;
+    set((s) => ({ probing: new Set([...s.probing, ...names]) }));
+    try {
+      const res = await b.probe(names);
+      const at = Date.now();
+      const probes = { ...get().probes };
+      for (const [n, r] of Object.entries(res)) probes[n] = { at, results: r };
+      saveProbes(probes);
+      set({ probes });
+    } catch (e) {
+      get().toast('error', `解锁检测失败：${e}`);
+    } finally {
+      set((s) => {
+        const p = new Set(s.probing);
+        names.forEach((n) => p.delete(n));
+        return { probing: p };
+      });
+    }
+  },
+
+  async setMode(mode) {
+    await get().patchSettings({ mode });
+  },
+  async patchSettings(patch) {
+    const b = get().backend;
+    if (!b) return false;
+    const prev = get().settings;
+    if (prev) set({ settings: { ...prev, ...patch } });
+    try {
+      const s = await b.patchSettings(patch);
+      set({ settings: s });
+      if ('activeProfile' in patch || 'tunEnabled' in patch || 'mixins' in patch || 'userRules' in patch) {
+        void get().refreshProxies();
+        void get().refreshRules();
+      }
+      if ('systemProxy' in patch || 'tunEnabled' in patch) {
+        set({ info: await b.runtimeInfo() });
+      }
+      return true;
+    } catch (e) {
+      get().toast('error', String(e));
+      try {
+        set({ settings: await b.getSettings() });
+      } catch {
+        if (prev) set({ settings: prev });
+      }
+      return false;
+    }
+  },
+  async refreshProfiles() {
+    const b = get().backend;
+    if (b) set({ profiles: await b.listProfiles() });
+  },
+  async refreshRules() {
+    const b = get().backend;
+    if (!b) return;
+    try {
+      const [rules, ruleSources] = await Promise.all([b.getRules(), b.ruleSources()]);
+      set({ rules, ruleSources });
+    } catch {
+      // 内核未就绪
+    }
+  },
+  setConnsPaused: (v) => set({ connsPaused: v }),
+  setLogLevel(level) {
+    set({ logLevel: level, logs: [] });
+    const b = get().backend;
+    if (b) startLogStream(b, level);
+  },
+  setLogsPaused: (v) => set({ logsPaused: v }),
+  clearLogs: () => set({ logs: [] }),
+}));
+
+function startLogStream(b: Backend, level: string) {
+  logStream?.();
+  logStream = b.subscribeLogs(level, (l) => {
+    if (useApp.getState().logsPaused) return;
+    useApp.setState((s) => ({ logs: s.logs.length >= 1500 ? [...s.logs.slice(-1200), l] : [...s.logs, l] }));
+  });
+}
+
+function startStreams(b: Backend) {
+  streams.forEach((u) => u());
+  streams = [
+    b.subscribeTraffic((t) => {
+      useApp.setState((s) => ({
+        traffic: { up: [...s.traffic.up.slice(1), t.up], down: [...s.traffic.down.slice(1), t.down] },
+      }));
+    }),
+    b.subscribeConnections((snap) => {
+      const now = performance.now();
+      const list = snap.connections ?? [];
+      const live = withSpeeds(list, prevConns, prevAt ? now - prevAt : 1000);
+      const ids = new Set(list.map((c) => c.id));
+      const ended = [...prevConns.values()].filter((c) => !ids.has(c.id));
+      prevConns = new Map(list.map((c) => [c.id, c]));
+      prevAt = now;
+      useApp.setState((s) => {
+        const patch: Partial<AppStore> = { totals: { up: snap.uploadTotal, down: snap.downloadTotal } };
+        if (snap.memory) patch.memory = snap.memory;
+        if (!s.connsPaused) {
+          patch.conns = live;
+          if (ended.length) {
+            const closed = ended.map((c) => ({ ...c, downloadSpeed: 0, uploadSpeed: 0 }));
+            patch.closed = [...closed, ...s.closed].slice(0, 300);
+          }
+        }
+        return patch;
+      });
+    }),
+    b.subscribeMemory((m) => useApp.setState({ memory: m })),
+  ];
+  startLogStream(b, useApp.getState().logLevel);
+}

@@ -1,0 +1,71 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "AuraClash",
+  "version": "0.1.0",
+  "identifier": "io.github.auraclash",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "AuraClash",
+        "width": 1240,
+        "height": 800,
+        "minWidth": 920,
+        "minHeight": 620,
+        "center": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "transparent": false,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": null
+    },
+    "macOSPrivateApi": false
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/aura-core"
+    ],
+    "category": "Utility",
+    "shortDescription": "基于 mihomo 的下一代代理客户端",
+    "longDescription": "AuraClash：规则命中回溯、订阅聚合清洗、解锁探测与网络体检于一体的 mihomo 图形客户端。",
+    "license": "GPL-3.0-only"
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "clash",
+          "clash-meta",
+          "auraclash"
+        ]
+      }
+    },
+    "updater": {
+      "endpoints": [
+        "https://github.com/auraclash/auraclash/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQxOUYyMTQ0ODBCNEM0RTAKUldUZ3hMU0FSQ0dmUVk4M3puYlNRMnNWY28yYUJURmpWRmxHOERWaEFXcHVTOHVjRmFHdUd6ZDEK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

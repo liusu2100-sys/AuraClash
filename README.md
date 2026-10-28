@@ -1,0 +1,94 @@
+<p align="center"><img src="assets/logo.svg" width="96" alt="AuraClash"></p>
+
+<h1 align="center">AuraClash</h1>
+
+<p align="center">基于 <a href="https://github.com/MetaCubeX/mihomo">mihomo</a> 内核的开源代理客户端：看得见每条流量走了哪条规则，并能当场改掉它。</p>
+
+## 特性
+
+| 能力 | 说明 |
+| --- | --- |
+| **规则命中回溯** | 点击任意连接，显示它命中的规则序号、规则来自哪个文件第几行（或哪个覆写模块），并可一键改为直连/指定策略组，立即热重载 |
+| **分流模拟器** | 输入网址/域名/IP（可选进程名），在内核中复现匹配过程，输出 DNS 模式 → 命中规则 → 最终出口与前置链；不建立真实连接、不污染命中统计 |
+| **AuraSub 聚合工坊** | 多个机场订阅 + 自建节点合并：过滤伪节点、同入口去重、按地区/倍率/线路标准化命名；“落地池”节点自动挂到前置组形成链式代理；全部在本地完成，无需部署 Sub-Store |
+| **应用流量** | 按进程实时聚合速率与流量，任意应用一键绑定到指定出口（自动生成置顶的 `PROCESS-NAME` 规则） |
+| **解锁与体检** | 经指定出口检测 Claude / ChatGPT / Gemini / Netflix / YouTube / Disney+ / TikTok 可用性；出口 IP 画像（ASN、机房/住宅）；STUN 检测 NAT 类型；DNS、IPv6、WebRTC 泄漏检查 |
+| **覆写模块** | 域名嗅探、DNS 防泄漏、QUIC 降级、WebRTC 防泄漏、广告拦截、局域网直连、GEO 镜像等零代码开关，叠加在任何订阅之上，订阅更新后依然有效 |
+| **体验** | ⌘K 命令面板（跳转、切换模式/节点、直接输入域名模拟分流）、深浅色主题、矢量国旗（Windows 也能正常显示）、托盘菜单、窄屏自动切换底部导航 |
+
+## 架构
+
+```
+┌──────────────── AuraClash（Tauri v2）────────────────┐
+│  React 19 + Tailwind v4 界面                          │
+│     │ Tauri IPC                 │ HTTP / WebSocket   │
+│  Rust 后端                      ▼                    │
+│  · 配置流水线（订阅 → 覆写 → 我的规则 → 运行参数）     │
+│  · 规则来源映射（序号 → 文件行号/模块）                │
+│  · AuraSub 解析清洗 · 系统代理 · 托盘 · 进程守护       │
+└───────────────┬─────────────────────────────────────┘
+                │ 启动 sidecar（-watch-parent）
+┌───────────────▼────────────── AuraCore（Go）──────────┐
+│  mihomo（以库方式嵌入）    原版控制器 API 127.0.0.1:19097 │
+│  扩展 API 127.0.0.1:19098：/aura/simulate /probe        │
+│                           /ipinfo /nat                  │
+└───────────────────────────────────────────────────────┘
+```
+
+- 两个 API 都只监听回环地址，并使用每台设备随机生成的密钥鉴权。
+- 界面直接通过 HTTP/WebSocket 访问控制器（与 metacubexd 等面板兼容），Rust 负责进程、配置与系统集成。
+- 内核在界面进程退出（包括被强杀）后会自动退出，不会遗留孤儿进程。
+
+## 开发
+
+依赖：Node.js 20+、Rust 1.80+、Go 1.22+；Linux 还需要 `libwebkit2gtk-4.1-dev` 等 Tauri 依赖。
+
+```bash
+npm install
+npm run core:build        # 编译 AuraCore 到 src-tauri/binaries/
+npm run tauri dev         # 启动桌面应用
+npm run dev               # 仅启动界面（浏览器中自动使用模拟数据）
+```
+
+浏览器访问 `http://localhost:1420/?mock` 可强制使用模拟数据预览全部页面。
+
+### 测试
+
+```bash
+(cd core && go test ./...)          # 内核扩展：目标解析、STUN、IP 画像、AI 服务判定
+(cd src-tauri && cargo test)        # 分享链接解析、地区识别、清洗流水线、配置生成，以及端到端测试
+npm test                            # 前端：格式化、地区识别、连接速率与规则序号定位
+node scripts/screenshot.mjs out     # 模拟数据下截取各页面（需先 npm run dev）
+```
+
+端到端测试 `src-tauri/tests/pipeline_e2e.rs` 会启动本地订阅服务器，走完“下载 → 解析清洗 → 生成配置 → 真实内核校验与启动 → 规则模拟”的完整链路。
+
+### 打包
+
+```bash
+npm run core:build
+npm run tauri build
+```
+
+## 目录
+
+```
+core/            AuraCore：mihomo + 扩展 API（Go）
+src-tauri/       Rust 后端：配置流水线、AuraSub、内核管理、托盘、系统代理
+src/             React 界面
+  lib/           API 抽象（真实/模拟）、类型、派生计算
+  pages/         概览、代理、订阅、连接、规则与覆写、网络体检、日志、设置
+scripts/         内核构建、截图脚本
+```
+
+## 路线图
+
+- [ ] Android：VpnService + AuraCore（c-shared/JNI）、分应用代理、快捷设置磁贴
+- [ ] 桌面服务模式（免每次授权的 TUN），替代当前的 setuid 授权方式
+- [ ] Windows 下内核的父进程监测（目前依赖启动时清理残留进程）
+- [ ] 界面多语言（目前仅简体中文）
+- [ ] 可视化链式代理画布、WebDAV 备份、自动更新
+
+## 许可证
+
+[GPL-3.0](LICENSE)。AuraCore 以库方式链接 mihomo（GPL-3.0），因此整个项目以 GPL-3.0 发布。

@@ -1,0 +1,695 @@
+// 模拟后端：浏览器中或未启动内核时，提供与真实 API 结构一致的动态数据
+
+import type { Backend, Unsubscribe } from './backend';
+import type {
+  AuraSubConfig,
+  Connection,
+  LogEntry,
+  NodeSummary,
+  PipelineReport,
+  ProbeResult,
+  Profile,
+  ProxyItem,
+  RuleItem,
+  RuleSource,
+  Settings,
+  SimulateResult,
+} from './types';
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const rand = (min: number, max: number) => min + Math.random() * (max - min);
+const pick = <T,>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
+
+const NODES: { name: string; type: string; base: number; dialer?: string; provider: string }[] = [
+  { name: '🇭🇰 HK-01 IEPL [主力·1.5x]', type: 'Hysteria2', base: 22, provider: '主力' },
+  { name: '🇭🇰 HK-02 IEPL [主力·1.5x]', type: 'Hysteria2', base: 26, provider: '主力' },
+  { name: '🇭🇰 HK-03 [主力]', type: 'Vless', base: 41, provider: '主力' },
+  { name: '🇹🇼 TW-01 [主力]', type: 'Vless', base: 58, provider: '主力' },
+  { name: '🇯🇵 JP-01 IPLC [主力·2x]', type: 'Trojan', base: 47, provider: '主力' },
+  { name: '🇯🇵 JP-02 [备用]', type: 'Vless', base: 71, provider: '备用' },
+  { name: '🇸🇬 SG-01 [主力]', type: 'Tuic', base: 66, provider: '主力' },
+  { name: '🇸🇬 SG-02 [备用·0.5x]', type: 'Shadowsocks', base: 92, provider: '备用' },
+  { name: '🇺🇸 US-01 [主力]', type: 'Vless', base: 152, provider: '主力' },
+  { name: '🇺🇸 US-02 [备用]', type: 'Trojan', base: 188, provider: '备用' },
+  { name: '🇰🇷 KR-01 [备用]', type: 'Hysteria2', base: 63, provider: '备用' },
+  { name: '🇬🇧 GB-01 [备用]', type: 'Vless', base: 231, provider: '备用' },
+  { name: '🇺🇸 US-01 家宽 [家宽]', type: 'Socks5', base: 176, dialer: '🚀 前置跳板', provider: '家宽' },
+  { name: '🇬🇧 GB-01 家宽 [家宽]', type: 'Socks5', base: 248, dialer: '🚀 前置跳板', provider: '家宽' },
+];
+
+const REGION_GROUPS: [string, string][] = [
+  ['🇭🇰 香港节点', 'HK'],
+  ['🇹🇼 台湾节点', 'TW'],
+  ['🇯🇵 日本节点', 'JP'],
+  ['🇸🇬 新加坡节点', 'SG'],
+  ['🇺🇸 美国节点', 'US-0'],
+  ['🇰🇷 韩国节点', 'KR'],
+  ['🇬🇧 英国节点', 'GB-0'],
+];
+
+function history(base: number) {
+  const now = Date.now();
+  return Array.from({ length: 12 }, (_, i) => ({
+    time: new Date(now - (11 - i) * 150000).toISOString(),
+    delay: Math.random() < 0.04 ? 0 : Math.round(base * rand(0.8, 1.35)),
+  }));
+}
+
+function buildProxies(): Record<string, ProxyItem> {
+  const p: Record<string, ProxyItem> = {};
+  const relayNodes = NODES.filter((n) => !n.dialer).map((n) => n.name);
+  const landing = NODES.filter((n) => n.dialer).map((n) => n.name);
+  for (const n of NODES) {
+    p[n.name] = { name: n.name, type: n.type, udp: true, history: history(n.base), alive: true, 'dialer-proxy': n.dialer, 'provider-name': n.provider };
+  }
+  for (const name of ['DIRECT', 'REJECT']) p[name] = { name, type: name === 'DIRECT' ? 'Direct' : 'Reject', udp: true, history: [] };
+  const group = (name: string, type: string, all: string[], now?: string) => {
+    p[name] = { name, type, all, now: now ?? all[0], history: [], udp: true };
+  };
+  const regionNames = REGION_GROUPS.map(([g]) => g);
+  for (const [g, key] of REGION_GROUPS) {
+    const members = relayNodes.filter((n) => n.includes(key + '-') || n.includes(key));
+    group(g, 'URLTest', members);
+  }
+  group('🚀 节点选择', 'Selector', ['♻️ 自动选择', '🏠 落地家宽', ...regionNames, ...relayNodes, 'DIRECT'], '🇭🇰 香港节点');
+  group('♻️ 自动选择', 'URLTest', relayNodes);
+  group('🚀 前置跳板', 'Selector', ['♻️ 自动选择', ...regionNames, ...relayNodes], '🇭🇰 香港节点');
+  group('🏠 落地家宽', 'Selector', landing);
+  group('🤖 AI 服务', 'Selector', ['🏠 落地家宽', '🚀 节点选择', '🇺🇸 美国节点', '🇯🇵 日本节点', '🇸🇬 新加坡节点']);
+  group('📺 流媒体', 'Selector', ['🚀 节点选择', ...regionNames]);
+  group('🎯 全球直连', 'Selector', ['DIRECT', '🚀 节点选择']);
+  group('🐟 漏网之鱼', 'Selector', ['🚀 节点选择', 'DIRECT']);
+  group('GLOBAL', 'Selector', ['DIRECT', '🚀 节点选择', '🤖 AI 服务', '📺 流媒体', ...relayNodes, ...landing]);
+  return p;
+}
+
+const RULES: RuleItem[] = [
+  'DOMAIN-SUFFIX,cursor.sh,🤖 AI 服务',
+  'DOMAIN-SUFFIX,local,DIRECT',
+  'IP-CIDR,192.168.0.0/16,DIRECT',
+  'GEOSITE,private,DIRECT',
+  'GEOSITE,category-ai-!cn,🤖 AI 服务',
+  'GEOSITE,youtube,📺 流媒体',
+  'GEOSITE,netflix,📺 流媒体',
+  'GEOSITE,github,🚀 节点选择',
+  'GEOSITE,google,🚀 节点选择',
+  'GEOSITE,telegram,🚀 节点选择',
+  'GEOSITE,geolocation-!cn,🚀 节点选择',
+  'GEOSITE,cn,🎯 全球直连',
+  'GEOIP,CN,🎯 全球直连',
+  'MATCH,🐟 漏网之鱼',
+].map((r, index) => {
+  const [t, a, b] = r.split(',');
+  const type = { 'DOMAIN-SUFFIX': 'DomainSuffix', 'IP-CIDR': 'IPCIDR', GEOSITE: 'GeoSite', GEOIP: 'GeoIP', MATCH: 'Match' }[t] ?? t;
+  return t === 'MATCH'
+    ? { index, type, payload: '', proxy: a, size: -1, extra: { disabled: false, hitCount: Math.round(rand(10, 900)), hitAt: '', missCount: 0 } }
+    : { index, type, payload: a, proxy: b, size: -1, extra: { disabled: false, hitCount: Math.round(rand(10, 900)), hitAt: '', missCount: 0 } };
+});
+
+const RULE_SOURCES: RuleSource[] = RULES.map((_, i) =>
+  i === 0
+    ? { origin: 'user', label: '我的规则', userIndex: 0 }
+    : i < 3
+      ? { origin: 'mixin', label: '局域网直连' }
+      : { origin: 'profile', label: 'AuraSub 聚合', line: 140 + i * 2 },
+);
+
+interface FlowTemplate {
+  process: string;
+  path: string;
+  host: string;
+  port: string;
+  network: string;
+  rule: number;
+  rate: number;
+}
+
+const FLOWS: FlowTemplate[] = [
+  { process: 'claude', path: '/usr/local/bin/claude', host: 'api.anthropic.com', port: '443', network: 'tcp', rule: 4, rate: 1.2e6 },
+  { process: 'claude', path: '/usr/local/bin/claude', host: 'statsig.anthropic.com', port: '443', network: 'tcp', rule: 4, rate: 3e3 },
+  { process: 'Google Chrome Helper', path: '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper', host: 'rr3---sn-i3b7kn6s.googlevideo.com', port: '443', network: 'udp', rule: 5, rate: 9.5e6 },
+  { process: 'Google Chrome Helper', path: '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper', host: 'www.youtube.com', port: '443', network: 'tcp', rule: 5, rate: 4e4 },
+  { process: 'Google Chrome Helper', path: '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper', host: 'github.com', port: '443', network: 'tcp', rule: 7, rate: 6e4 },
+  { process: 'Cursor Helper', path: '/Applications/Cursor.app/Contents/Frameworks/Cursor Helper', host: 'api2.cursor.sh', port: '443', network: 'tcp', rule: 0, rate: 2.4e5 },
+  { process: 'Telegram', path: '/Applications/Telegram.app/Contents/MacOS/Telegram', host: '149.154.167.91', port: '443', network: 'tcp', rule: 9, rate: 2e4 },
+  { process: 'WeChat', path: '/Applications/WeChat.app/Contents/MacOS/WeChat', host: 'szshort.weixin.qq.com', port: '443', network: 'tcp', rule: 11, rate: 8e4 },
+  { process: 'Spotify', path: '/Applications/Spotify.app/Contents/MacOS/Spotify', host: 'audio-ak-spotify-com.akamaized.net', port: '443', network: 'tcp', rule: 10, rate: 3.2e5 },
+  { process: 'git-remote-https', path: '/usr/libexec/git-core/git-remote-https', host: 'codeload.github.com', port: '443', network: 'tcp', rule: 7, rate: 2.1e6 },
+  { process: 'Steam', path: '/Applications/Steam.app/Contents/MacOS/steam_osx', host: 'cdn.steamstatic.com', port: '443', network: 'tcp', rule: 10, rate: 1.4e6 },
+  { process: 'NeteaseMusic', path: '/Applications/NeteaseMusic.app/Contents/MacOS/NeteaseMusic', host: 'music.163.com', port: '443', network: 'tcp', rule: 11, rate: 1.1e5 },
+  { process: 'mDNSResponder', path: '/usr/sbin/mDNSResponder', host: '192.168.1.1', port: '53', network: 'udp', rule: 2, rate: 2e2 },
+];
+
+/** 返回 mihomo 约定的链路顺序：[最终节点, …, 规则指向的策略组] */
+function chainFor(rule: RuleItem, proxies: Record<string, ProxyItem>): string[] {
+  const chain: string[] = [];
+  let name: string | undefined = rule.proxy;
+  for (let i = 0; name && i < 6; i++) {
+    chain.unshift(name);
+    const p: ProxyItem | undefined = proxies[name];
+    name = p?.now;
+  }
+  return chain.length ? chain : ['DIRECT'];
+}
+
+const now = () => Math.floor(Date.now() / 1000);
+
+export function createMockBackend(): Backend {
+  const proxies = buildProxies();
+  let settings: Settings = {
+    mixedPort: 7899,
+    allowLan: false,
+    ipv6: false,
+    mode: 'rule',
+    logLevel: 'info',
+    processLookup: true,
+    controllerPort: 19097,
+    auraPort: 19098,
+    secret: 'mock-secret',
+    tunEnabled: false,
+    tunStack: 'mixed',
+    systemProxy: true,
+    proxyBypass: '127.0.0.1,192.168.0.0/16,10.0.0.0/8,localhost,*.local',
+    activeProfile: 'aurasub',
+    mixins: ['sniffer', 'lan-direct', 'geo-mirror', 'dns-guard'],
+    userRules: ['DOMAIN-SUFFIX,cursor.sh,🤖 AI 服务'],
+    profileUpdateMinutes: 720,
+    theme: 'system',
+    language: 'zh-CN',
+    autoLaunch: false,
+    silentStart: false,
+    closeToTray: true,
+    testUrl: 'https://www.gstatic.com/generate_204',
+    socksPort: 0,
+    httpPort: 0,
+    redirPort: 0,
+    tproxyPort: 0,
+    unifiedDelay: true,
+    tcpConcurrent: true,
+    tun: { device: '', autoRoute: true, strictRoute: false, autoDetectInterface: true, mtu: 0, dnsHijack: ['any:53', 'tcp://any:53'], routeExcludeAddress: [] },
+    dns: {
+      enabled: false,
+      enhancedMode: 'fake-ip',
+      fakeIpRange: '198.18.0.1/16',
+      fakeIpRange6: '',
+      fakeIpFilter: ['+.lan', '+.local', '+.msftconnecttest.com', '+.msftncsi.com', 'localhost.ptlogin2.qq.com', '+.stun.*.*'],
+      defaultNameserver: ['223.5.5.5', '119.29.29.29'],
+      nameserver: ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
+      fallback: [],
+      proxyServerNameserver: ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
+      directNameserver: [],
+      nameserverPolicy: {},
+      respectRules: false,
+      useHosts: true,
+      useSystemHosts: true,
+    },
+    sysproxyGuard: true,
+    pacEnabled: false,
+    pacScript: 'function FindProxyForURL(url, host) {\n  return "PROXY %proxy_host%:%mixed_port%; SOCKS5 %proxy_host%:%mixed_port%; DIRECT;";\n}\n',
+    hotkeys: { toggle_window: 'CommandOrControl+Shift+A' },
+    lightweight: false,
+    hideDock: false,
+    autoCloseConnections: true,
+    testTimeoutMs: 5000,
+    subUserAgent: '',
+    accent: '',
+    customCss: '',
+    traySpeed: false,
+    trayIcon: '',
+    trayProxyGroups: true,
+    webdav: { url: '', username: '', password: '' },
+    webUis: [
+      'https://metacubex.github.io/metacubexd/#/setup?http=true&hostname=%host&port=%port&secret=%secret',
+      'https://yacd.metacubex.one/?hostname=%host&port=%port&secret=%secret',
+    ],
+    siteTests: [
+      { name: 'Google', url: 'https://www.google.com/generate_204' },
+      { name: 'GitHub', url: 'https://github.com' },
+      { name: 'YouTube', url: 'https://www.youtube.com' },
+      { name: 'Claude', url: 'https://claude.ai' },
+      { name: 'ChatGPT', url: 'https://chatgpt.com' },
+      { name: 'Telegram', url: 'https://web.telegram.org' },
+      { name: 'Apple', url: 'https://www.apple.com' },
+      { name: 'Bilibili', url: 'https://www.bilibili.com' },
+    ],
+    autoCheckUpdate: true,
+    chains: [],
+  };
+  const extendFiles: Record<string, string> = {};
+  const P = { updateMinutes: 0, updateVia: '' as const, allowInsecure: false, userAgent: '', homeUrl: '' };
+  let profiles: Profile[] = [
+    { ...P, id: 'aurasub', name: 'AuraSub 聚合', kind: 'aura', url: '', updatedAt: now() - 480, nodeCount: 14, groupCount: 16, ruleCount: 15, userinfo: { upload: 21e9, download: 318e9, total: 1100e9, expire: now() + 86400 * 23 } },
+    { ...P, homeUrl: 'https://airport.example.com', updateMinutes: 720, id: 'p1', name: '主力 IEPL 机场', kind: 'remote', url: 'https://sub.example.com/api/v1/client/subscribe?token=***', updatedAt: now() - 7200, nodeCount: 38, groupCount: 12, ruleCount: 2861, userinfo: { upload: 12e9, download: 146e9, total: 1000e9, expire: now() + 86400 * 12 } },
+    { ...P, id: 'p2', name: '备用按量 BGP', kind: 'remote', url: 'https://backup.example.net/link/abc?clash=1', updatedAt: now() - 86400 * 2, nodeCount: 24, groupCount: 9, ruleCount: 512, userinfo: { upload: 2e9, download: 18e9, total: 200e9, expire: 0 }, lastError: null },
+    { ...P, id: 'p3', name: '本地测试配置', kind: 'local', url: '', updatedAt: now() - 86400 * 9, nodeCount: 3, groupCount: 2, ruleCount: 6 },
+  ];
+  let aurasub: AuraSubConfig = {
+    sources: [
+      { id: 's1', name: '主力', kind: 'remote', url: 'https://sub.example.com/api/v1/client/subscribe?token=***', content: '', enabled: true, prefix: '', landing: false, userinfo: { upload: 12e9, download: 146e9, total: 1000e9, expire: now() + 86400 * 12 }, updatedAt: now() - 480 },
+      { id: 's2', name: '备用', kind: 'remote', url: 'https://backup.example.net/link/abc?clash=1', content: '', enabled: true, prefix: '', landing: false, userinfo: { upload: 2e9, download: 18e9, total: 200e9, expire: 0 }, updatedAt: now() - 480 },
+      { id: 's3', name: '家宽', kind: 'manual', url: '', content: 'socks5://user:pass@203.0.113.10:1080#US AT&T Home\nsocks5://user:pass@198.51.100.7:1080#UK Virgin Home', enabled: true, prefix: '', landing: true, userinfo: null, updatedAt: now() - 480 },
+    ],
+    options: { exclude: '(?i)(官网|剩余|流量|到期|过期|重置|群组|套餐|网址|通知|公告|客服|订阅|telegram|expire|traffic)', rename: true, dedupe: true, relayGroup: '🚀 前置跳板', regionGroups: true },
+  };
+
+  const listeners = new Map<string, Set<(p: unknown) => void>>();
+  const emit = (name: string, payload: unknown) => listeners.get(name)?.forEach((cb) => cb(payload));
+
+  // 连接池：周期性新增/结束连接，累计字节随模板速率增长
+  let conns: Connection[] = [];
+  let seq = 0;
+  const spawnConn = () => {
+    const f = pick(FLOWS);
+    const rule = RULES[f.rule];
+    conns.push({
+      id: `mock-${++seq}`,
+      metadata: {
+        network: f.network,
+        type: settings.tunEnabled ? 'Tun' : 'HTTPS',
+        sourceIP: '127.0.0.1',
+        destinationIP: /^\d/.test(f.host) ? f.host : `198.18.0.${(seq % 200) + 20}`,
+        sourcePort: String(50000 + (seq % 9000)),
+        destinationPort: f.port,
+        host: /^\d/.test(f.host) ? '' : f.host,
+        sniffHost: '',
+        process: f.process,
+        processPath: f.path,
+        dnsMode: 'fakeip',
+      },
+      upload: 0,
+      download: 0,
+      start: new Date(Date.now() - rand(0, 600000)).toISOString(),
+      chains: chainFor(rule, proxies),
+      rule: rule.type,
+      rulePayload: rule.payload,
+    });
+  };
+  for (let i = 0; i < 46; i++) spawnConn();
+  let totals = { down: 412e9 * 0.0001 * 3600, up: 31e9 * 0.0001 * 3600 };
+  let lastTraffic = { up: 0, down: 0 };
+  let drift = 0.8;
+  const tick = () => {
+    if (Math.random() < 0.45) spawnConn();
+    if (Math.random() < 0.35 && conns.length > 30) conns.splice(Math.floor(Math.random() * conns.length), 1);
+    let down = 0;
+    let up = 0;
+    // 平滑随机游走，让模拟流量更接近真实曲线
+    drift = Math.min(1.25, Math.max(0.35, drift + rand(-0.12, 0.12)));
+    for (const c of conns) {
+      const f = FLOWS.find((x) => x.host === c.metadata.host || x.host === c.metadata.destinationIP) ?? FLOWS[0];
+      const d = (f.rate * drift * rand(0.7, 1.1)) / 3;
+      const u = d * rand(0.03, 0.12);
+      c.download += d;
+      c.upload += u;
+      down += d;
+      up += u;
+    }
+    totals = { down: totals.down + down, up: totals.up + up };
+    lastTraffic = { up, down };
+  };
+  setInterval(tick, 1000);
+  tick();
+
+  const LOGS: [LogEntry['type'], () => string][] = [
+    ['info', () => `[TCP] 127.0.0.1:${50000 + Math.floor(rand(0, 9000))} --> api.anthropic.com:443 match GeoSite(category-ai-!cn) using 🤖 AI 服务[🇺🇸 US-01 家宽 [家宽]]`],
+    ['info', () => `[UDP] 127.0.0.1:${50000 + Math.floor(rand(0, 9000))} --> rr3---sn-i3b7kn6s.googlevideo.com:443 match GeoSite(youtube) using 📺 流媒体[🇭🇰 HK-01 IEPL [主力·1.5x]]`],
+    ['info', () => `[TCP] 127.0.0.1:${50000 + Math.floor(rand(0, 9000))} --> szshort.weixin.qq.com:443 match GeoSite(cn) using 🎯 全球直连[DIRECT]`],
+    ['warning', () => `[TCP] dial 🚀 节点选择 (match GeoSite(geolocation-!cn)) 127.0.0.1:52144 --> www.reddit.com:443 error: dial tcp 203.0.113.9:443: i/o timeout`],
+    ['debug', () => `[DNS] www.youtube.com --> 198.18.0.${Math.floor(rand(2, 250))}`],
+    ['error', () => `[Provider] 备用 pull error: Get "https://backup.example.net/link/abc": context deadline exceeded`],
+  ];
+
+  const sub = (fn: () => void, ms: number): Unsubscribe => {
+    fn();
+    const t = setInterval(fn, ms);
+    return () => clearInterval(t);
+  };
+
+  const ruleMatch = (host: string, process: string): number => {
+    const h = host.toLowerCase();
+    if (process && /cursor/i.test(process)) return 0;
+    if (h.endsWith('cursor.sh')) return 0;
+    if (h.endsWith('.local')) return 1;
+    if (/^192\.168\./.test(h)) return 2;
+    if (/anthropic|claude|openai|chatgpt|gemini|perplexity/.test(h)) return 4;
+    if (/youtube|googlevideo|ytimg/.test(h)) return 5;
+    if (/netflix|nflx/.test(h)) return 6;
+    if (/github/.test(h)) return 7;
+    if (/google|gstatic/.test(h)) return 8;
+    if (/telegram|t\.me/.test(h)) return 9;
+    if (/\.cn$|baidu|qq\.com|taobao|163\.com|bilibili|weixin/.test(h)) return 11;
+    if (/\.(com|net|org|io|ai|dev)$/.test(h)) return 10;
+    return 13;
+  };
+
+  const probeFor = (name: string): ProbeResult[] => {
+    const isHome = name.includes('家宽');
+    const region = name.match(/([A-Z]{2})-\d/)?.[1] ?? 'US';
+    const aiOk = isHome || ['US', 'JP', 'SG', 'TW', 'KR', 'GB'].includes(region);
+    const r = (service: string, status: ProbeResult['status'], detail?: string): ProbeResult => ({ service, status, region, detail, latencyMs: Math.round(rand(300, 1800)) });
+    return [
+      r('claude', aiOk ? 'ok' : 'blocked', aiOk ? undefined : '所在地区不受支持'),
+      r('openai', aiOk ? 'ok' : 'blocked', aiOk ? undefined : '所在地区不受支持'),
+      r('gemini', region === 'HK' ? 'blocked' : 'ok', region === 'HK' ? '所在地区不受支持' : undefined),
+      r('netflix', isHome ? 'ok' : region === 'HK' || region === 'JP' ? 'ok' : 'partial', isHome || region === 'HK' || region === 'JP' ? '完整解锁' : '仅自制剧'),
+      r('youtube', 'ok'),
+      r('disney', region === 'HK' || region === 'US' || isHome ? 'ok' : 'blocked', region === 'HK' || region === 'US' || isHome ? undefined : '所在地区不可用'),
+      r('tiktok', region === 'HK' ? 'blocked' : 'ok', region === 'HK' ? '所在地区不可用' : undefined),
+    ];
+  };
+
+  const previewReport = (cfg: AuraSubConfig): PipelineReport => {
+    const nodes: NodeSummary[] = NODES.map((n) => ({
+      name: n.name,
+      original: n.name.replace(/^\S+\s/, '').replace(/\[.*\]/, '').trim() + ' 原始命名',
+      type: n.type.toLowerCase(),
+      server: `${n.provider}.example.com`,
+      port: 443,
+      region: n.name.match(/([A-Z]{2})-/)?.[1] ?? null,
+      source: n.provider,
+      landing: !!n.dialer,
+      multiplier: n.name.includes('1.5x') ? 1.5 : n.name.includes('2x') ? 2 : n.name.includes('0.5x') ? 0.5 : null,
+    }));
+    const regions: Record<string, number> = {};
+    nodes.forEach((n) => n.region && (regions[n.region] = (regions[n.region] ?? 0) + 1));
+    return {
+      sources: cfg.sources.filter((s) => s.enabled).map((s) => ({
+        id: s.id,
+        name: s.name,
+        fetched: s.landing ? 2 : s.name === '主力' ? 13 : 7,
+        filtered: s.landing ? 0 : s.name === '主力' ? 4 : 2,
+        duplicated: s.name === '备用' ? 1 : 0,
+        kept: s.landing ? 2 : s.name === '主力' ? 9 : 4,
+        error: null,
+        filteredNames: s.landing ? [] : ['剩余流量：842.3 GB', '距离下次重置剩余：12 天', '套餐到期：2026-11-20', '官网 https://example.com'].slice(0, s.name === '主力' ? 4 : 2),
+      })),
+      total: nodes.length,
+      filtered: 6,
+      duplicated: 1,
+      landing: nodes.filter((n) => n.landing).length,
+      regions,
+      nodes,
+    };
+  };
+
+  const backend: Backend = {
+    kind: 'mock',
+    runtimeInfo: async () => ({
+      controller: 'http://127.0.0.1:19097',
+      aura: 'http://127.0.0.1:19098',
+      secret: settings.secret,
+      status: { running: true, starting: false, version: 'v1.19.33' },
+      platform: /Android/i.test(navigator.userAgent) ? 'android' : /Win/i.test(navigator.platform) ? 'windows' : 'macos',
+      dataDir: '~/Library/Application Support/io.github.auraclash',
+      coreBinary: 'aura-core',
+      tunPermission: false,
+      systemProxyActive: settings.systemProxy,
+      appVersion: '0.1.0',
+    }),
+    getSettings: async () => settings,
+    patchSettings: async (patch) => {
+      await sleep(120);
+      settings = { ...settings, ...patch };
+      emit('settings-changed', settings);
+      return settings;
+    },
+    coreStatus: async () => ({ running: true, starting: false, version: 'v1.19.33' }),
+    restartCore: async () => {
+      await sleep(600);
+      return { running: true, starting: false, version: 'v1.19.33' };
+    },
+    coreLog: async () => 'time="2026-10-28T09:12:01+08:00" level=info msg="Start initial configuration in progress"\ntime="2026-10-28T09:12:01+08:00" level=info msg="Initial configuration complete, total time: 38ms"\ntime="2026-10-28T09:12:01+08:00" level=info msg="RESTful API listening at: 127.0.0.1:19097"\ntime="2026-10-28T09:12:01+08:00" level=info msg="Mixed(http+socks) proxy listening at: 127.0.0.1:7899"',
+    listProfiles: async () => profiles,
+    importProfile: async (url, name) => {
+      await sleep(900);
+      const p: Profile = { ...P, id: `p${Date.now()}`, name: name || new URL(url).host, kind: 'remote', url, updatedAt: now(), nodeCount: Math.round(rand(12, 60)), groupCount: 8, ruleCount: 1200, userinfo: { upload: 0, download: 5e9, total: 500e9, expire: now() + 86400 * 30 } };
+      profiles = [...profiles, p];
+      emit('profiles-changed', profiles);
+      return p;
+    },
+    updateProfileOptions: async (id, patch) => {
+      profiles = profiles.map((p) => (p.id === id ? { ...p, ...patch } : p));
+      emit('profiles-changed', profiles);
+      return profiles.find((p) => p.id === id)!;
+    },
+    reorderProfiles: async (ids) => {
+      profiles = [...profiles].sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+      emit('profiles-changed', profiles);
+    },
+    getExtend: async (scope, kind) =>
+      extendFiles[`${scope}.${kind}`] ??
+      (kind === 'script'
+        ? '// 扩展脚本：在 main 中修改并返回配置\nfunction main(config, profileName) {\n  return config;\n}\n'
+        : '# 扩展配置（YAML）\nprepend-rules: []\nappend-rules: []\n'),
+    saveExtend: async (scope, kind, content) => {
+      await sleep(300);
+      if (kind === 'script' && !/function\s+main/.test(content)) throw new Error('订阅扩展脚本执行失败：脚本中没有定义 main(config, profileName) 函数');
+      extendFiles[`${scope}.${kind}`] = content;
+      return [{ scope: kind === 'script' ? '扩展脚本' : '扩展配置', level: 'info', message: '已应用并热重载' }];
+    },
+    notices: async () => [{ scope: '全局扩展配置', level: 'warn', message: '字段 mixed-port 由应用设置接管，扩展中的值已忽略' }],
+    runtimeConfig: async () => `mixed-port: ${settings.mixedPort}\nallow-lan: ${settings.allowLan}\nmode: ${settings.mode}\nlog-level: ${settings.logLevel}\nunified-delay: ${settings.unifiedDelay}\ntcp-concurrent: ${settings.tcpConcurrent}\ntun:\n  enable: ${settings.tunEnabled}\n  stack: ${settings.tunStack}\nrules:\n${RULES.map((r) => `- ${r.type},${r.payload},${r.proxy}`).join('\n')}\n`,
+    networkInterfaces: async () => [
+      { name: 'en0', address: '192.168.1.23', ipv6: false, loopback: false },
+      { name: 'en0', address: 'fe80::1c2a:3bff:fe4d:5e6f', ipv6: true, loopback: false },
+      { name: 'utun4', address: '198.18.0.1', ipv6: false, loopback: false },
+      { name: 'lo0', address: '127.0.0.1', ipv6: false, loopback: true },
+    ],
+    envCommand: async (shell) =>
+      shell === 'powershell'
+        ? `$env:HTTP_PROXY="http://127.0.0.1:${settings.mixedPort}"; $env:HTTPS_PROXY="http://127.0.0.1:${settings.mixedPort}"`
+        : `export http_proxy=http://127.0.0.1:${settings.mixedPort} https_proxy=http://127.0.0.1:${settings.mixedPort} all_proxy=socks5://127.0.0.1:${settings.mixedPort}`,
+    hotkeyActions: async () => [
+      ['toggle_window', '显示/隐藏主界面'],
+      ['toggle_system_proxy', '开关系统代理'],
+      ['toggle_tun', '开关虚拟网卡'],
+      ['mode_rule', '切换到规则模式'],
+      ['mode_global', '切换到全局模式'],
+      ['mode_direct', '切换到直连模式'],
+      ['test_latency', '测试当前节点延迟'],
+    ],
+    openDir: async () => {},
+    writeTextFile: async () => {},
+    readTextFile: async () => '',
+    backupLocal: async () => sleep(400),
+    restoreLocal: async () => {
+      await sleep(600);
+      return 7;
+    },
+    webdavBackup: async () => {
+      await sleep(900);
+      if (!settings.webdav.url) throw new Error('请先填写 WebDAV 地址');
+      return `auraclash-${now()}-mac.zip`;
+    },
+    webdavList: async () => (settings.webdav.url ? [`auraclash-${now() - 3600}-mac.zip`, `auraclash-${now() - 86400 * 3}-office-pc.zip`] : []),
+    webdavRestore: async () => {
+      await sleep(900);
+      return 7;
+    },
+    webdavDelete: async () => sleep(200),
+    refreshTray: async () => {},
+    setRelayChain: async (name, list) => {
+      await sleep(300);
+      settings = { ...settings, chains: [...settings.chains.filter((c) => c.name !== name), ...(list.length ? [{ name, proxies: list }] : [])] };
+      if (list.length === 0) delete proxies[name];
+      else {
+        const last = `${name} › ${list[list.length - 1]}`;
+        proxies[last] = { ...proxies[list[list.length - 1]], name: last, 'dialer-proxy': list.length > 2 ? `${name} › ${list[list.length - 2]}` : list[0] };
+        proxies[name] = { name, type: 'Selector', all: [last], now: last, history: [], udp: true };
+      }
+      const g = proxies.GLOBAL;
+      if (g?.all && !g.all.includes(name) && list.length) g.all = [...g.all, name];
+      emit('settings-changed', settings);
+    },
+    createLocalProfile: async (name, content) => {
+      const p: Profile = { ...P, id: `l${Date.now()}`, name: name || '本地配置', kind: 'local', url: '', updatedAt: now(), nodeCount: (content.match(/name:/g) ?? []).length, groupCount: 1, ruleCount: 1 };
+      profiles = [...profiles, p];
+      emit('profiles-changed', profiles);
+      return p;
+    },
+    updateProfile: async (id) => {
+      await sleep(1100);
+      profiles = profiles.map((p) => (p.id === id ? { ...p, updatedAt: now(), lastError: null } : p));
+      emit('profiles-changed', profiles);
+      return profiles.find((p) => p.id === id)!;
+    },
+    deleteProfile: async (id) => {
+      profiles = profiles.filter((p) => p.id !== id);
+      emit('profiles-changed', profiles);
+    },
+    activateProfile: async (id) => backend.patchSettings({ activeProfile: id }),
+    readProfile: async () =>
+      `# 由 AuraClash 生成\nmode: rule\nunified-delay: true\nproxies:\n${NODES.slice(0, 3).map((n) => `  - {name: '${n.name}', type: ${n.type.toLowerCase()}, server: hk.example.com, port: 443}`).join('\n')}\nproxy-groups:\n  - name: 🚀 节点选择\n    type: select\n    proxies: [♻️ 自动选择, DIRECT]\nrules:\n  - GEOSITE,category-ai-!cn,🤖 AI 服务\n  - GEOSITE,cn,DIRECT\n  - MATCH,🚀 节点选择\n`,
+    saveProfile: async (id, _content, name) => {
+      await sleep(200);
+      profiles = profiles.map((p) => (p.id === id ? { ...p, name: name || p.name, updatedAt: now() } : p));
+      emit('profiles-changed', profiles);
+      return profiles.find((p) => p.id === id)!;
+    },
+    aurasubGet: async () => aurasub,
+    aurasubSave: async (cfg) => {
+      aurasub = cfg;
+    },
+    aurasubPreview: async (cfg) => {
+      await sleep(1400);
+      aurasub = cfg;
+      return previewReport(cfg);
+    },
+    aurasubApply: async (cfg) => {
+      await sleep(1600);
+      aurasub = cfg;
+      const report = previewReport(cfg);
+      const p = profiles.find((x) => x.id === 'aurasub')!;
+      p.updatedAt = now();
+      emit('profiles-changed', profiles);
+      return [p, report];
+    },
+    listMixins: async () => [
+      { id: 'sniffer', name: '域名嗅探', description: '从 TLS/HTTP/QUIC 握手中还原真实域名，让纯 IP 连接也能按域名分流，并在连接列表中显示 SNI', category: '分流' },
+      { id: 'dns-guard', name: 'DNS 防泄漏', description: '国内域名走国内 DoH，海外域名经代理解析，配合 Fake-IP 阻止 DNS 请求暴露给本地运营商', category: '隐私' },
+      { id: 'block-quic', name: 'QUIC 降级', description: '拒绝 UDP 443，强制浏览器回落到 TCP，规避运营商对 QUIC 的限速与 QoS', category: '性能' },
+      { id: 'block-stun', name: 'WebRTC 防泄漏', description: '拦截 STUN 端口（3478/19302），防止网页通过 WebRTC 获取真实 IP', category: '隐私' },
+      { id: 'ad-block', name: '广告拦截', description: '使用 GEOSITE category-ads-all 拦截常见广告与追踪域名', category: '隐私' },
+      { id: 'lan-direct', name: '局域网直连', description: '私有网段与 .local 域名始终直连，保证投屏、NAS、打印机可用', category: '分流' },
+      { id: 'geo-mirror', name: 'GEO 数据镜像', description: 'GeoIP/GeoSite 数据改从 jsDelivr 镜像下载，提升国内首次启动成功率', category: '性能' },
+    ],
+    ruleSources: async () => RULE_SOURCES,
+    addUserRule: async (rule) => {
+      settings = { ...settings, userRules: [rule, ...settings.userRules.filter((r) => r !== rule)] };
+      emit('settings-changed', settings);
+      return settings;
+    },
+    setUserRules: async (rules) => {
+      settings = { ...settings, userRules: rules };
+      emit('settings-changed', settings);
+      return settings;
+    },
+    grantTunPermission: async () => {
+      await sleep(500);
+      return true;
+    },
+    openDataDir: async () => {},
+    onEvent: (name, cb) => {
+      const set = listeners.get(name) ?? new Set();
+      set.add(cb as (p: unknown) => void);
+      listeners.set(name, set);
+      return () => set.delete(cb as (p: unknown) => void);
+    },
+
+    getProxies: async () => {
+      await sleep(80);
+      return structuredClone(proxies);
+    },
+    selectProxy: async (group, name) => {
+      if (proxies[group]) proxies[group].now = name;
+    },
+    testDelay: async (name) => {
+      await sleep(rand(150, 900));
+      const n = NODES.find((x) => x.name === name);
+      const d = Math.random() < 0.05 ? 0 : Math.round((n?.base ?? 80) * rand(0.85, 1.25));
+      proxies[name]?.history.push({ time: new Date().toISOString(), delay: d });
+      return d;
+    },
+    testGroup: async (group) => {
+      const out: Record<string, number> = {};
+      await Promise.all((proxies[group]?.all ?? []).filter((n) => NODES.some((x) => x.name === n)).map(async (n) => {
+        const d = await backend.testDelay(n, '');
+        if (d) out[n] = d;
+      }));
+      return out;
+    },
+    getRules: async () => RULES,
+    proxyProviders: async () => [
+      { name: '主力', type: 'Proxy', vehicleType: 'HTTP', updatedAt: new Date(Date.now() - 3600e3).toISOString(), proxies: NODES.filter((n) => n.provider === '主力').map((n) => proxies[n.name]), subscriptionInfo: { Upload: 12e9, Download: 146e9, Total: 1000e9, Expire: now() + 86400 * 12 }, testUrl: 'https://www.gstatic.com/generate_204' },
+      { name: '备用', type: 'Proxy', vehicleType: 'HTTP', updatedAt: new Date(Date.now() - 86400e3).toISOString(), proxies: NODES.filter((n) => n.provider === '备用').map((n) => proxies[n.name]) },
+    ],
+    ruleProviders: async () => [
+      { name: 'reject', type: 'Rule', vehicleType: 'HTTP', behavior: 'Domain', ruleCount: 112032, updatedAt: new Date(Date.now() - 7200e3).toISOString() },
+      { name: 'telegramcidr', type: 'Rule', vehicleType: 'HTTP', behavior: 'IPCIDR', ruleCount: 18, updatedAt: new Date(Date.now() - 7200e3).toISOString() },
+      { name: 'applications', type: 'Rule', vehicleType: 'File', behavior: 'Classical', ruleCount: 64, updatedAt: new Date(Date.now() - 86400e3 * 4).toISOString() },
+    ],
+    updateProvider: async () => sleep(800),
+    healthcheckProvider: async () => sleep(1200),
+    closeConnection: async (id) => {
+      conns = conns.filter((c) => c.id !== id);
+    },
+    closeAllConnections: async () => {
+      conns = [];
+    },
+    flushFakeIP: async () => { await sleep(200); },
+    updateGeo: async () => { await sleep(1200); },
+    subscribeTraffic: (cb) => {
+      // 预填充最近 90 秒，让预览中的流量图一开始就有数据
+      for (let i = 0; i < 90; i++) {
+        tick();
+        cb({ ...lastTraffic });
+      }
+      return sub(() => cb({ ...lastTraffic }), 1000);
+    },
+    subscribeConnections: (cb) => sub(() => cb({ downloadTotal: totals.down, uploadTotal: totals.up, connections: structuredClone(conns), memory: 38e6 }), 1000),
+    subscribeLogs: (level, cb) => {
+      const order = ['debug', 'info', 'warning', 'error'];
+      return sub(() => {
+        const [type, msg] = pick(LOGS);
+        if (order.indexOf(type) >= order.indexOf(level)) cb({ type, payload: msg(), time: Date.now() });
+      }, 700);
+    },
+    subscribeMemory: (cb) => sub(() => cb(Math.round(rand(36, 44) * 1024 * 1024)), 2000),
+
+    simulate: async (target, opts = {}) => {
+      await sleep(140);
+      let host = target.trim();
+      let port = 443;
+      try {
+        if (host.includes('://')) {
+          const u = new URL(host);
+          host = u.hostname;
+          port = Number(u.port) || (u.protocol === 'http:' ? 80 : 443);
+        } else host = host.split(/[/?#]/)[0];
+      } catch {
+        // 保持原样
+      }
+      const isIP = /^[\d.]+$/.test(host) || host.includes(':');
+      const idx = ruleMatch(host, opts.process ?? '');
+      const rule = RULES[idx];
+      // 模拟接口与 AuraCore 一致：从策略组到节点
+      const chain = chainFor(rule, proxies).reverse();
+      const last = proxies[chain[chain.length - 1]];
+      const dialer = last?.['dialer-proxy'] ? chainFor({ ...rule, proxy: last['dialer-proxy'] }, proxies).reverse() : null;
+      const steps = [
+        { kind: 'input', title: '解析目标', detail: `${host} · 端口 ${port} · ${(opts.network ?? 'tcp').toUpperCase()}` },
+        ...(isIP ? [] : [{ kind: 'dns', title: 'DNS 模式', detail: 'Fake-IP：应用拿到 198.18.0.0/16 段的映射地址，真实解析延迟到出口节点完成' }]),
+        { kind: 'rule', title: '命中规则', detail: `第 ${idx + 1} 条：${rule.type},${rule.payload},${rule.proxy}（共检查 ${idx + 1} 条）` },
+        { kind: 'outbound', title: '最终出口', detail: chain.join(' → ') + (dialer ? `（前置：${dialer.join(' → ')}）` : '') },
+      ];
+      const res: SimulateResult = { host: isIP ? '' : host, ip: isIP ? host : '', port, network: opts.network ?? 'tcp', mode: settings.mode, rule: { index: idx, type: rule.type, payload: rule.payload, proxy: rule.proxy }, chain, dialer, checked: idx + 1, steps, durationMs: rand(0.05, 0.4) };
+      return res;
+    },
+    probe: async (names) => {
+      await sleep(rand(1200, 2400));
+      return Object.fromEntries(names.map((n) => [n, probeFor(n)]));
+    },
+    ipInfo: async (proxy) => {
+      await sleep(900);
+      const home = proxy.includes('家宽') || proxy.includes('AI');
+      return home
+        ? { ip: '203.0.113.10', country: 'United States', countryCode: 'US', city: 'Dallas', asn: 'AS7018', org: 'AT&T Services, Inc.', type: 'isp', isDatacenter: false, isProxy: false, isVpn: false, abuseScore: 0.0008, latencyMs: 612 }
+        : { ip: '103.152.220.18', country: 'Hong Kong', countryCode: 'HK', city: 'Hong Kong', asn: 'AS9312', org: 'xTom Hong Kong Limited', type: 'hosting', isDatacenter: true, isProxy: false, isVpn: true, abuseScore: 0.0123, latencyMs: 188 };
+    },
+    siteTest: async (urls) => {
+      await sleep(rand(500, 1300));
+      return urls.map((url) => {
+        const cn = /bilibili|baidu|qq\.com/.test(url);
+        const fail = Math.random() < 0.06;
+        return { url, delayMs: fail ? 0 : Math.round(cn ? rand(20, 60) : rand(120, 420)), status: fail ? 0 : 200, outlet: cn ? '🎯 全球直连' : /claude|chatgpt/.test(url) ? '🤖 AI 服务' : '🚀 节点选择', error: fail ? '超时' : undefined };
+      });
+    },
+    nat: async (proxy) => {
+      await sleep(1400);
+      return proxy.includes('家宽')
+        ? { type: 'dependent', label: '对称型 NAT（NAT4）', mapped: ['203.0.113.10:41022', '203.0.113.10:41876'], udp: true, latencyMs: 1320 }
+        : { type: 'endpoint-independent', label: '锥型 NAT（NAT1~3，适合联机与语音）', mapped: ['103.152.220.18:52011', '103.152.220.18:52011', '103.152.220.18:52011'], udp: true, latencyMs: 820 };
+    },
+  };
+  return backend;
+}

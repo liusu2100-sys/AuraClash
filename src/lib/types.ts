@@ -1,0 +1,376 @@
+// mihomo 控制器 API 与 AuraClash 后端的数据类型
+
+export type ProxyMode = 'rule' | 'global' | 'direct';
+
+export interface DelayHistory {
+  time: string;
+  delay: number;
+}
+
+/** /proxies 返回的单个代理或策略组 */
+export interface ProxyItem {
+  name: string;
+  type: string;
+  udp?: boolean;
+  xudp?: boolean;
+  tfo?: boolean;
+  history: DelayHistory[];
+  alive?: boolean;
+  now?: string;
+  all?: string[];
+  hidden?: boolean;
+  icon?: string;
+  'dialer-proxy'?: string;
+  'provider-name'?: string;
+  testUrl?: string;
+}
+
+export interface ConnectionMeta {
+  network: string;
+  type: string;
+  sourceIP: string;
+  destinationIP: string;
+  sourcePort: string;
+  destinationPort: string;
+  host: string;
+  sniffHost?: string;
+  process?: string;
+  processPath?: string;
+  uid?: number;
+  dnsMode?: string;
+  remoteDestination?: string;
+}
+
+export interface Connection {
+  id: string;
+  metadata: ConnectionMeta;
+  upload: number;
+  download: number;
+  start: string;
+  chains: string[];
+  rule: string;
+  rulePayload: string;
+}
+
+/** 前端计算得到的带速率连接 */
+export interface LiveConnection extends Connection {
+  downloadSpeed: number;
+  uploadSpeed: number;
+}
+
+export interface ConnectionsSnapshot {
+  downloadTotal: number;
+  uploadTotal: number;
+  connections: Connection[] | null;
+  memory?: number;
+}
+
+export interface Traffic {
+  up: number;
+  down: number;
+}
+
+export interface LogEntry {
+  type: 'debug' | 'info' | 'warning' | 'error' | 'silent';
+  payload: string;
+  time: number;
+}
+
+export interface RuleItem {
+  index: number;
+  type: string;
+  payload: string;
+  proxy: string;
+  size: number;
+  extra?: { disabled: boolean; hitCount: number; hitAt: string; missCount: number };
+}
+
+// ===== AuraClash 后端 =====
+
+export interface CoreStatus {
+  running: boolean;
+  starting: boolean;
+  error?: string | null;
+  version?: string | null;
+}
+
+export interface RuntimeInfo {
+  controller: string;
+  aura: string;
+  secret: string;
+  status: CoreStatus;
+  platform: string;
+  dataDir: string;
+  coreBinary: string;
+  tunPermission: boolean;
+  systemProxyActive: boolean;
+  appVersion: string;
+}
+
+export interface Settings {
+  mixedPort: number;
+  allowLan: boolean;
+  ipv6: boolean;
+  mode: ProxyMode;
+  logLevel: string;
+  processLookup: boolean;
+  controllerPort: number;
+  auraPort: number;
+  secret: string;
+  tunEnabled: boolean;
+  tunStack: string;
+  systemProxy: boolean;
+  proxyBypass: string;
+  activeProfile: string | null;
+  mixins: string[];
+  userRules: string[];
+  profileUpdateMinutes: number;
+  theme: 'system' | 'dark' | 'light';
+  language: 'zh-CN' | 'en';
+  autoLaunch: boolean;
+  silentStart: boolean;
+  closeToTray: boolean;
+  testUrl: string;
+  socksPort: number;
+  httpPort: number;
+  redirPort: number;
+  tproxyPort: number;
+  unifiedDelay: boolean;
+  tcpConcurrent: boolean;
+  tun: TunOptions;
+  dns: DnsOverride;
+  sysproxyGuard: boolean;
+  pacEnabled: boolean;
+  pacScript: string;
+  hotkeys: Record<string, string>;
+  lightweight: boolean;
+  hideDock: boolean;
+  autoCloseConnections: boolean;
+  testTimeoutMs: number;
+  subUserAgent: string;
+  accent: string;
+  customCss: string;
+  traySpeed: boolean;
+  trayIcon: string;
+  trayProxyGroups: boolean;
+  webdav: { url: string; username: string; password: string };
+  webUis: string[];
+  siteTests: { name: string; url: string }[];
+  autoCheckUpdate: boolean;
+  chains: { name: string; proxies: string[] }[];
+}
+
+export interface TunOptions {
+  device: string;
+  autoRoute: boolean;
+  strictRoute: boolean;
+  autoDetectInterface: boolean;
+  mtu: number;
+  dnsHijack: string[];
+  routeExcludeAddress: string[];
+}
+
+export interface DnsOverride {
+  enabled: boolean;
+  enhancedMode: string;
+  fakeIpRange: string;
+  fakeIpRange6: string;
+  fakeIpFilter: string[];
+  defaultNameserver: string[];
+  nameserver: string[];
+  fallback: string[];
+  proxyServerNameserver: string[];
+  directNameserver: string[];
+  nameserverPolicy: Record<string, string[]>;
+  respectRules: boolean;
+  useHosts: boolean;
+  useSystemHosts: boolean;
+}
+
+export interface Notice {
+  scope: string;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface NetInterface {
+  name: string;
+  address: string;
+  ipv6: boolean;
+  loopback: boolean;
+}
+
+export interface SiteTestResult {
+  url: string;
+  delayMs: number;
+  status: number;
+  outlet: string;
+  error?: string;
+}
+
+/** /providers/proxies 与 /providers/rules 中的单项 */
+export interface ProviderInfo {
+  name: string;
+  type: string;
+  vehicleType: string;
+  updatedAt?: string;
+  behavior?: string;
+  ruleCount?: number;
+  proxies?: ProxyItem[];
+  subscriptionInfo?: { Upload: number; Download: number; Total: number; Expire: number };
+  testUrl?: string;
+}
+
+export interface UserInfo {
+  upload: number;
+  download: number;
+  total: number;
+  expire: number;
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  kind: 'remote' | 'local' | 'aura';
+  url: string;
+  updatedAt: number;
+  userinfo?: UserInfo | null;
+  nodeCount: number;
+  groupCount: number;
+  ruleCount: number;
+  lastError?: string | null;
+  updateMinutes: number;
+  updateVia: '' | 'auto' | 'direct' | 'proxy';
+  allowInsecure: boolean;
+  userAgent: string;
+  homeUrl: string;
+}
+
+export interface SubSource {
+  id: string;
+  name: string;
+  kind: 'remote' | 'manual';
+  url: string;
+  content: string;
+  enabled: boolean;
+  prefix: string;
+  landing: boolean;
+  userinfo?: UserInfo | null;
+  updatedAt: number;
+}
+
+export interface PipelineOptions {
+  exclude: string;
+  rename: boolean;
+  dedupe: boolean;
+  relayGroup: string;
+  regionGroups: boolean;
+}
+
+export interface AuraSubConfig {
+  sources: SubSource[];
+  options: PipelineOptions;
+}
+
+export interface SourceReport {
+  id: string;
+  name: string;
+  fetched: number;
+  filtered: number;
+  duplicated: number;
+  kept: number;
+  error?: string | null;
+  filteredNames: string[];
+}
+
+export interface NodeSummary {
+  name: string;
+  original: string;
+  type: string;
+  server: string;
+  port: number;
+  region?: string | null;
+  source: string;
+  landing: boolean;
+  multiplier?: number | null;
+}
+
+export interface PipelineReport {
+  sources: SourceReport[];
+  total: number;
+  filtered: number;
+  duplicated: number;
+  landing: number;
+  regions: Record<string, number>;
+  nodes: NodeSummary[];
+}
+
+export interface MixinInfo {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+}
+
+export interface RuleSource {
+  origin: 'user' | 'mixin' | 'profile' | 'extend' | 'script';
+  label: string;
+  line?: number | null;
+  userIndex?: number | null;
+}
+
+// ===== AuraCore 扩展 API =====
+
+export interface SimulateStep {
+  kind: string;
+  title: string;
+  detail: string;
+}
+
+export interface SimulateResult {
+  host: string;
+  ip: string;
+  port: number;
+  network: string;
+  mode: string;
+  rule: { index: number; type: string; payload: string; proxy: string } | null;
+  chain: string[];
+  dialer: string[] | null;
+  checked: number;
+  steps: SimulateStep[];
+  durationMs: number;
+}
+
+export type ProbeStatus = 'ok' | 'partial' | 'blocked' | 'error';
+
+export interface ProbeResult {
+  service: string;
+  status: ProbeStatus;
+  region?: string;
+  detail?: string;
+  latencyMs: number;
+}
+
+export interface IPInfo {
+  ip: string;
+  country: string;
+  countryCode: string;
+  city: string;
+  asn: string;
+  org: string;
+  type: string;
+  isDatacenter: boolean;
+  isProxy: boolean;
+  isVpn: boolean;
+  abuseScore: number;
+  latencyMs: number;
+}
+
+export interface NATResult {
+  type: 'endpoint-independent' | 'dependent' | 'blocked' | 'unsupported' | 'unknown';
+  label: string;
+  mapped: string[] | null;
+  udp: boolean;
+  latencyMs: number;
+  detail?: string;
+}

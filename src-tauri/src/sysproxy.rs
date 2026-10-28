@@ -1,0 +1,77 @@
+//! 系统代理开关（Windows 注册表 / macOS networksetup / Linux gsettings）。
+
+use crate::state::AppState;
+use sysproxy::Sysproxy;
+
+fn set(enable: bool, port: u16, bypass: &str) -> Result<(), String> {
+    let sp = Sysproxy { enable, host: "127.0.0.1".into(), port, bypass: bypass.into() };
+    sp.set_system_proxy().map_err(|e| format!("设置系统代理失败: {e}"))
+}
+
+/// 根据设置同步系统代理状态（普通代理或 PAC 自动代理）
+pub fn apply(state: &AppState) -> Result<(), String> {
+    let s = state.settings();
+    let mut owned = state.sysproxy_owned.lock().unwrap();
+    let pac_url = format!("http://127.0.0.1:{}/pac", crate::system::pac_port(&s));
+    if s.system_proxy {
+        if s.pac_enabled {
+            set(false, s.mixed_port, &s.proxy_bypass)?;
+            crate::system::set_pac(true, &pac_url)?;
+        } else {
+            let _ = crate::system::set_pac(false, &pac_url);
+            set(true, s.mixed_port, &s.proxy_bypass)?;
+        }
+        *owned = true;
+    } else if *owned || points_to_us(s.mixed_port) {
+        set(false, s.mixed_port, &s.proxy_bypass)?;
+        let _ = crate::system::set_pac(false, &pac_url);
+        *owned = false;
+    }
+    Ok(())
+}
+
+/// 系统代理守卫：每 5 秒检查一次，被其他程序改掉后自动恢复
+pub fn spawn_guard(app: tauri::AppHandle) {
+    use tauri::{Emitter, Manager};
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let state = app.state::<AppState>();
+            let s = state.settings();
+            if !(s.system_proxy && s.sysproxy_guard && !s.pac_enabled) || !crate::core::is_alive(&state) {
+                continue;
+            }
+            if !points_to_us(s.mixed_port) {
+                match apply(&state) {
+                    Ok(()) => {
+                        log::info!("系统代理被修改，已自动恢复");
+                        let _ = app.emit("sysproxy-restored", ());
+                    }
+                    Err(e) => {
+                        let _ = app.emit("core-error", format!("系统代理守卫恢复失败：{e}"));
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn points_to_us(port: u16) -> bool {
+    Sysproxy::get_system_proxy().map(|p| p.enable && p.port == port && (p.host == "127.0.0.1" || p.host == "localhost")).unwrap_or(false)
+}
+
+/// 退出时清理本程序设置的系统代理
+pub fn clear_if_owned(state: &AppState) {
+    let s = state.settings();
+    if *state.sysproxy_owned.lock().unwrap() || points_to_us(s.mixed_port) {
+        let _ = set(false, s.mixed_port, &s.proxy_bypass);
+    }
+    if s.pac_enabled && *state.sysproxy_owned.lock().unwrap() {
+        let _ = crate::system::set_pac(false, "");
+    }
+}
+
+/// 当前系统代理是否指向本程序（用于界面显示被其他软件篡改的情况）
+pub fn status(state: &AppState) -> bool {
+    points_to_us(state.settings().mixed_port)
+}

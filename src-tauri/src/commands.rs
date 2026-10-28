@@ -1,0 +1,762 @@
+//! 前端可调用的 IPC 命令。
+
+use crate::aurasub::{AuraSubConfig, PipelineReport};
+use crate::config::{self, MixinInfo, RuleSource};
+use crate::profiles::{self, Profile, AURA_PROFILE_ID};
+use crate::settings::{merge_patch, Settings};
+use crate::state::{AppState, CoreStatus};
+use crate::{core, sysproxy, tray};
+use serde::Serialize;
+use std::fs;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+type R<T> = Result<T, String>;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInfo {
+    pub controller: String,
+    pub aura: String,
+    pub secret: String,
+    pub status: CoreStatus,
+    pub platform: &'static str,
+    pub data_dir: String,
+    pub core_binary: String,
+    pub tun_permission: bool,
+    pub system_proxy_active: bool,
+    pub app_version: &'static str,
+}
+
+fn emit_settings(app: &AppHandle) {
+    let s = app.state::<AppState>().settings();
+    let _ = app.emit("settings-changed", &s);
+}
+
+fn emit_status(app: &AppHandle) {
+    let st = app.state::<AppState>().status.lock().unwrap().clone();
+    let _ = app.emit("core-status", &st);
+}
+
+fn emit_profiles(app: &AppHandle) {
+    let items = app.state::<AppState>().profiles.lock().unwrap().items.clone();
+    let _ = app.emit("profiles-changed", &items);
+}
+
+#[tauri::command]
+pub fn get_runtime_info(state: State<'_, AppState>) -> RuntimeInfo {
+    let s = state.settings();
+    RuntimeInfo {
+        controller: format!("http://127.0.0.1:{}", s.controller_port),
+        aura: format!("http://127.0.0.1:{}", s.aura_port),
+        secret: s.secret.clone(),
+        status: state.status.lock().unwrap().clone(),
+        platform: std::env::consts::OS,
+        data_dir: state.dirs.root.to_string_lossy().to_string(),
+        core_binary: core::core_binary().to_string_lossy().to_string(),
+        tun_permission: core::tun_permission(),
+        system_proxy_active: sysproxy::status(&state),
+        app_version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Settings {
+    state.settings()
+}
+
+/// 应用设置补丁并处理副作用（重载内核、系统代理、开机自启等）。
+pub async fn apply_patch(app: &AppHandle, patch: serde_json::Value) -> R<Settings> {
+    let state = app.state::<AppState>();
+    let _guard = state.op_lock.lock().await;
+    let old = state.settings();
+    let new = merge_patch(&old, patch)?;
+    if new == old {
+        return Ok(new);
+    }
+    state.save_settings(new.clone())?;
+
+    let needs_restart = new.controller_port != old.controller_port || new.aura_port != old.aura_port || new.secret != old.secret;
+    let needs_reload = new.mixed_port != old.mixed_port
+        || new.allow_lan != old.allow_lan
+        || new.ipv6 != old.ipv6
+        || new.log_level != old.log_level
+        || new.process_lookup != old.process_lookup
+        || new.tun_enabled != old.tun_enabled
+        || new.tun_stack != old.tun_stack
+        || new.mixins != old.mixins
+        || new.user_rules != old.user_rules
+        || new.active_profile != old.active_profile
+        || new.chains != old.chains
+        || new.socks_port != old.socks_port
+        || new.http_port != old.http_port
+        || new.redir_port != old.redir_port
+        || new.tproxy_port != old.tproxy_port
+        || new.unified_delay != old.unified_delay
+        || new.tcp_concurrent != old.tcp_concurrent
+        || new.tun != old.tun
+        || new.dns != old.dns;
+
+    let mut result = Ok(());
+    if needs_restart {
+        result = core::start(&state).await.map(|_| ());
+    } else if needs_reload {
+        result = core::reload(&state).await.map(|_| ());
+    } else if new.mode != old.mode {
+        result = core::patch_configs(&state, serde_json::json!({ "mode": new.mode })).await;
+    }
+    if new.system_proxy != old.system_proxy || (new.system_proxy && new.mixed_port != old.mixed_port) {
+        if let Err(e) = sysproxy::apply(&state) {
+            result = result.and(Err(e));
+        }
+    }
+    #[cfg(desktop)]
+    if new.auto_launch != old.auto_launch {
+        use tauri_plugin_autostart::ManagerExt;
+        let al = app.autolaunch();
+        let r = if new.auto_launch { al.enable() } else { al.disable() };
+        if let Err(e) = r {
+            result = result.and(Err(format!("设置开机自启失败: {e}")));
+        }
+    }
+    if new.hotkeys != old.hotkeys {
+        let failed = crate::hotkeys::register_all(app);
+        if !failed.is_empty() {
+            result = result.and(Err(format!("以下快捷键无法注册：{}", failed.join("、"))));
+        }
+    }
+    if new.hide_dock != old.hide_dock {
+        let visible = app.get_webview_window("main").map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
+        crate::window::apply_dock(app, visible);
+    }
+    if (new.pac_enabled != old.pac_enabled || new.pac_script != old.pac_script) && new.system_proxy {
+        if let Err(e) = sysproxy::apply(&state) {
+            result = result.and(Err(e));
+        }
+    }
+    emit_settings(app);
+    emit_status(app);
+    if needs_reload || needs_restart || new.mode != old.mode || new.tray_proxy_groups != old.tray_proxy_groups || new.tray_icon != old.tray_icon {
+        tray::refresh(app);
+    }
+    result.map(|_| new)
+}
+
+#[tauri::command]
+pub async fn patch_settings(app: AppHandle, patch: serde_json::Value) -> R<Settings> {
+    apply_patch(&app, patch).await
+}
+
+#[tauri::command]
+pub fn get_core_status(state: State<'_, AppState>) -> CoreStatus {
+    let alive = core::is_alive(&state);
+    let mut st = state.status.lock().unwrap();
+    if st.running && !alive {
+        st.running = false;
+        st.error.get_or_insert_with(|| "内核已退出".into());
+    }
+    st.clone()
+}
+
+pub async fn restart_core_inner(app: &AppHandle) -> R<CoreStatus> {
+    let state = app.state::<AppState>();
+    let _guard = state.op_lock.lock().await;
+    let r = core::start(&state).await;
+    if r.is_ok() {
+        let _ = sysproxy::apply(&state);
+    }
+    emit_status(app);
+    emit_settings(app);
+    tray::refresh(app);
+    r
+}
+
+#[tauri::command]
+pub async fn restart_core(app: AppHandle) -> R<CoreStatus> {
+    restart_core_inner(&app).await
+}
+
+#[tauri::command]
+pub fn get_core_log(state: State<'_, AppState>) -> String {
+    core::log_tail(&state, 64 * 1024)
+}
+
+// ===== 配置文件 =====
+
+#[tauri::command]
+pub fn list_profiles(state: State<'_, AppState>) -> Vec<Profile> {
+    state.profiles.lock().unwrap().items.clone()
+}
+
+fn upsert_profile(state: &AppState, profile: Profile, text: &str) -> R<Profile> {
+    fs::write(state.dirs.profile_file(&profile.id), text).map_err(|e| format!("保存配置失败: {e}"))?;
+    {
+        let mut idx = state.profiles.lock().unwrap();
+        match idx.items.iter_mut().find(|p| p.id == profile.id) {
+            Some(p) => *p = profile.clone(),
+            None => idx.items.push(profile.clone()),
+        }
+    }
+    state.save_profiles()?;
+    Ok(profile)
+}
+
+fn fill_stats(p: &mut Profile, text: &str) {
+    let (nodes, groups, rules) = profiles::stats(text);
+    p.node_count = nodes;
+    p.group_count = groups;
+    p.rule_count = rules;
+}
+
+fn proxy_port(state: &AppState) -> Option<u16> {
+    core::is_alive(state).then(|| state.settings().mixed_port)
+}
+
+/// 首个配置导入后自动激活
+async fn activate_if_first(app: &AppHandle, id: &str) -> R<()> {
+    let state = app.state::<AppState>();
+    let active = state.settings().active_profile;
+    let exists = active.as_ref().is_some_and(|a| state.profiles.lock().unwrap().items.iter().any(|p| &p.id == a));
+    if !exists {
+        apply_patch(app, serde_json::json!({ "activeProfile": id })).await?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn import_profile(app: AppHandle, url: String, name: Option<String>, allow_insecure: Option<bool>) -> R<Profile> {
+    let state = app.state::<AppState>();
+    let opts = profiles::FetchOptions { user_agent: state.settings().sub_user_agent, allow_insecure: allow_insecure.unwrap_or(false), via: String::new() };
+    let f = profiles::fetch_opts(&url, proxy_port(&state), &opts).await?;
+    let text = profiles::normalize_profile(&f.body)?;
+    let fallback = url::Url::parse(url.trim()).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "远程订阅".into());
+    let mut p = Profile {
+        id: profiles::new_id(),
+        name: name.filter(|n| !n.trim().is_empty()).or(f.filename).unwrap_or(fallback),
+        kind: "remote".into(),
+        url: url.trim().to_string(),
+        updated_at: profiles::now(),
+        userinfo: f.userinfo,
+        update_minutes: f.update_hours.map(|h| h * 60).unwrap_or(0),
+        allow_insecure: allow_insecure.unwrap_or(false),
+        home_url: f.home_url.unwrap_or_default(),
+        ..Default::default()
+    };
+    fill_stats(&mut p, &text);
+    let p = upsert_profile(&state, p, &text)?;
+    activate_if_first(&app, &p.id).await?;
+    emit_profiles(&app);
+    Ok(p)
+}
+
+#[tauri::command]
+pub async fn create_local_profile(app: AppHandle, name: String, content: String) -> R<Profile> {
+    let state = app.state::<AppState>();
+    let text = profiles::normalize_profile(&content)?;
+    let mut p = Profile {
+        id: profiles::new_id(),
+        name: if name.trim().is_empty() { "本地配置".into() } else { name },
+        kind: "local".into(),
+        updated_at: profiles::now(),
+        ..Default::default()
+    };
+    fill_stats(&mut p, &text);
+    let p = upsert_profile(&state, p, &text)?;
+    activate_if_first(&app, &p.id).await?;
+    emit_profiles(&app);
+    Ok(p)
+}
+
+pub async fn update_profile_inner(app: &AppHandle, id: &str) -> R<Profile> {
+    let state = app.state::<AppState>();
+    let mut p = state.profiles.lock().unwrap().items.iter().find(|p| p.id == id).cloned().ok_or("配置不存在")?;
+    let result = if p.kind == "aura" {
+        let mut cfg = state.aurasub.lock().unwrap().clone();
+        build_aurasub_profile(&state, &mut cfg).await.map(|(text, _)| text)
+    } else if p.kind == "remote" {
+        let opts = profiles::FetchOptions::for_profile(&p, &state.settings().sub_user_agent);
+        match profiles::fetch_opts(&p.url, proxy_port(&state), &opts).await {
+            Ok(f) => {
+                if f.userinfo.is_some() {
+                    p.userinfo = f.userinfo;
+                }
+                if let Some(u) = f.home_url {
+                    p.home_url = u;
+                }
+                profiles::normalize_profile(&f.body)
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        return Ok(p);
+    };
+    match result {
+        Ok(text) => {
+            p.updated_at = profiles::now();
+            p.last_error = None;
+            fill_stats(&mut p, &text);
+            let p = upsert_profile(&state, p, &text)?;
+            if state.settings().active_profile.as_deref() == Some(id) {
+                let _g = state.op_lock.lock().await;
+                core::reload(&state).await?;
+            }
+            emit_profiles(app);
+            Ok(p)
+        }
+        Err(e) => {
+            p.last_error = Some(e.clone());
+            let text = fs::read_to_string(state.dirs.profile_file(id)).unwrap_or_default();
+            let _ = upsert_profile(&state, p, &text);
+            emit_profiles(app);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn update_profile(app: AppHandle, id: String) -> R<Profile> {
+    update_profile_inner(&app, &id).await
+}
+
+#[tauri::command]
+pub async fn delete_profile(app: AppHandle, id: String) -> R<()> {
+    let state = app.state::<AppState>();
+    state.profiles.lock().unwrap().items.retain(|p| p.id != id);
+    state.save_profiles()?;
+    let _ = fs::remove_file(state.dirs.profile_file(&id));
+    if state.settings().active_profile.as_deref() == Some(&id) {
+        let next = state.profiles.lock().unwrap().items.first().map(|p| p.id.clone());
+        apply_patch(&app, serde_json::json!({ "activeProfile": next })).await?;
+    }
+    emit_profiles(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn activate_profile(app: AppHandle, id: String) -> R<Settings> {
+    apply_patch(&app, serde_json::json!({ "activeProfile": id })).await
+}
+
+#[tauri::command]
+pub fn read_profile(state: State<'_, AppState>, id: String) -> R<String> {
+    fs::read_to_string(state.dirs.profile_file(&id)).map_err(|e| format!("读取配置失败: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_profile(app: AppHandle, id: String, content: String, name: Option<String>) -> R<Profile> {
+    let state = app.state::<AppState>();
+    serde_yaml::from_str::<serde_yaml::Value>(&content).map_err(|e| format!("YAML 语法错误：{e}"))?;
+    let mut p = state.profiles.lock().unwrap().items.iter().find(|p| p.id == id).cloned().ok_or("配置不存在")?;
+    if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
+        p.name = n;
+    }
+    fill_stats(&mut p, &content);
+    let p = upsert_profile(&state, p, &content)?;
+    if state.settings().active_profile.as_deref() == Some(id.as_str()) {
+        let _g = state.op_lock.lock().await;
+        core::reload(&state).await?;
+    }
+    emit_profiles(&app);
+    Ok(p)
+}
+
+#[tauri::command]
+pub fn update_profile_options(app: AppHandle, id: String, patch: serde_json::Value) -> R<Profile> {
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut idx = state.profiles.lock().unwrap();
+        let p = idx.items.iter_mut().find(|p| p.id == id).ok_or("配置不存在")?;
+        let mut v = serde_json::to_value(&*p).map_err(|e| e.to_string())?;
+        if let (Some(obj), Some(pt)) = (v.as_object_mut(), patch.as_object()) {
+            for k in ["name", "url", "updateMinutes", "updateVia", "allowInsecure", "userAgent"] {
+                if let Some(val) = pt.get(k) {
+                    obj.insert(k.into(), val.clone());
+                }
+            }
+        }
+        *p = serde_json::from_value(v).map_err(|e| format!("选项格式错误：{e}"))?;
+        p.clone()
+    };
+    state.save_profiles()?;
+    emit_profiles(&app);
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn reorder_profiles(app: AppHandle, ids: Vec<String>) -> R<()> {
+    let state = app.state::<AppState>();
+    {
+        let mut idx = state.profiles.lock().unwrap();
+        idx.items.sort_by_key(|p| ids.iter().position(|i| i == &p.id).unwrap_or(usize::MAX));
+    }
+    state.save_profiles()?;
+    emit_profiles(&app);
+    Ok(())
+}
+
+// ===== 扩展配置 / 扩展脚本 =====
+
+fn check_scope(scope: &str, kind: &str) -> R<()> {
+    let ok_scope = scope == "global" || (!scope.is_empty() && scope.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    if !ok_scope || !(kind == "merge" || kind == "script") {
+        return Err("无效的扩展范围".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_extend(state: State<'_, AppState>, scope: String, kind: String) -> R<String> {
+    check_scope(&scope, &kind)?;
+    let text = state.read_extend(&scope, &kind);
+    Ok(if text.is_empty() {
+        if kind == "script" { crate::extend::SCRIPT_TEMPLATE.into() } else { crate::extend::MERGE_TEMPLATE.into() }
+    } else {
+        text
+    })
+}
+
+/// 保存扩展：先用新内容预演一次完整构建，失败则不保存
+#[tauri::command]
+pub async fn save_extend(app: AppHandle, scope: String, kind: String, content: String) -> R<Vec<crate::extend::Notice>> {
+    check_scope(&scope, &kind)?;
+    let state = app.state::<AppState>();
+    let preview = core::build(&state, Some((&scope, &kind, &content)))?;
+    fs::write(state.dirs.extend_file(&scope, &kind), &content).map_err(|e| format!("保存失败：{e}"))?;
+    let affects_active = scope == "global" || state.settings().active_profile.as_deref() == Some(scope.as_str());
+    if affects_active {
+        let _g = state.op_lock.lock().await;
+        core::reload(&state).await?;
+    }
+    Ok(preview.notices)
+}
+
+#[tauri::command]
+pub fn get_notices(state: State<'_, AppState>) -> Vec<crate::extend::Notice> {
+    state.notices.lock().unwrap().clone()
+}
+
+/// 查看最终运行配置（与 Verge 的“查看运行时配置”一致）
+#[tauri::command]
+pub fn get_runtime_config(state: State<'_, AppState>) -> R<String> {
+    let out = core::build(&state, None)?;
+    serde_yaml::to_string(&serde_yaml::Value::Mapping(out.config)).map_err(|e| e.to_string())
+}
+
+// ===== AuraSub =====
+
+#[tauri::command]
+pub fn aurasub_get(state: State<'_, AppState>) -> AuraSubConfig {
+    state.aurasub.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn aurasub_save(state: State<'_, AppState>, config: AuraSubConfig) -> R<()> {
+    *state.aurasub.lock().unwrap() = config;
+    state.save_aurasub()
+}
+
+async fn build_aurasub_profile(state: &AppState, cfg: &mut AuraSubConfig) -> R<(String, PipelineReport)> {
+    if !cfg.sources.iter().any(|s| s.enabled) {
+        return Err("没有启用的订阅来源".into());
+    }
+    if cfg.options.exclude.trim().len() > 0 {
+        regex::Regex::new(&cfg.options.exclude).map_err(|e| format!("过滤正则无效：{e}"))?;
+    }
+    let (proxies, report) = profiles::run_aurasub(cfg, proxy_port(state), &state.settings().sub_user_agent).await;
+    *state.aurasub.lock().unwrap() = cfg.clone();
+    state.save_aurasub()?;
+    if proxies.is_empty() {
+        let errs: Vec<String> = report.sources.iter().filter_map(|s| s.error.as_ref().map(|e| format!("{}：{e}", s.name))).collect();
+        return Err(if errs.is_empty() { "清洗后没有剩余节点".into() } else { errs.join("；") });
+    }
+    Ok((profiles::render_profile(&proxies, &report, &cfg.options), report))
+}
+
+#[tauri::command]
+pub async fn aurasub_preview(app: AppHandle, config: AuraSubConfig) -> R<PipelineReport> {
+    let state = app.state::<AppState>();
+    let mut cfg = config;
+    let (proxies, report) = profiles::run_aurasub(&mut cfg, proxy_port(&state), &state.settings().sub_user_agent).await;
+    let _ = proxies;
+    *state.aurasub.lock().unwrap() = cfg;
+    state.save_aurasub()?;
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn aurasub_apply(app: AppHandle, config: AuraSubConfig) -> R<(Profile, PipelineReport)> {
+    let state = app.state::<AppState>();
+    let mut cfg = config;
+    let (text, report) = build_aurasub_profile(&state, &mut cfg).await?;
+    let existing = state.profiles.lock().unwrap().items.iter().find(|p| p.id == AURA_PROFILE_ID).cloned();
+    let mut p = existing.unwrap_or(Profile { id: AURA_PROFILE_ID.into(), name: "AuraSub 聚合".into(), kind: "aura".into(), ..Default::default() });
+    p.updated_at = profiles::now();
+    p.last_error = None;
+    // 聚合配置的流量信息取各来源之和
+    let infos: Vec<_> = cfg.sources.iter().filter(|s| s.enabled).filter_map(|s| s.userinfo.clone()).collect();
+    if !infos.is_empty() {
+        let mut sum = crate::aurasub::UserInfo::default();
+        for i in &infos {
+            sum.upload += i.upload;
+            sum.download += i.download;
+            sum.total += i.total;
+            if i.expire > 0 && (sum.expire == 0 || i.expire < sum.expire) {
+                sum.expire = i.expire;
+            }
+        }
+        p.userinfo = Some(sum);
+    }
+    fill_stats(&mut p, &text);
+    let p = upsert_profile(&state, p, &text)?;
+    if state.settings().active_profile.as_deref() == Some(AURA_PROFILE_ID) {
+        let _g = state.op_lock.lock().await;
+        core::reload(&state).await?;
+    } else {
+        apply_patch(&app, serde_json::json!({ "activeProfile": AURA_PROFILE_ID })).await?;
+    }
+    emit_profiles(&app);
+    Ok((p, report))
+}
+
+// ===== 规则 =====
+
+#[tauri::command]
+pub fn list_mixins() -> Vec<MixinInfo> {
+    config::MIXINS.to_vec()
+}
+
+#[tauri::command]
+pub fn get_rule_sources(state: State<'_, AppState>) -> Vec<RuleSource> {
+    state.rule_sources.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub async fn add_user_rule(app: AppHandle, rule: String) -> R<Settings> {
+    let rule = config::validate_rule(&rule)?;
+    let mut rules = app.state::<AppState>().settings().user_rules;
+    rules.retain(|r| r != &rule);
+    rules.insert(0, rule);
+    apply_patch(&app, serde_json::json!({ "userRules": rules })).await
+}
+
+#[tauri::command]
+pub async fn set_user_rules(app: AppHandle, rules: Vec<String>) -> R<Settings> {
+    let rules = rules.iter().map(|r| config::validate_rule(r)).collect::<R<Vec<_>>>()?;
+    apply_patch(&app, serde_json::json!({ "userRules": rules })).await
+}
+
+// ===== 系统 =====
+
+#[tauri::command]
+pub async fn grant_tun_permission(app: AppHandle) -> R<bool> {
+    core::grant_tun_permission()?;
+    let ok = core::tun_permission();
+    if ok && app.state::<AppState>().settings().tun_enabled {
+        restart_core_inner(&app).await?;
+    }
+    Ok(ok)
+}
+
+#[tauri::command]
+pub fn open_data_dir(state: State<'_, AppState>) -> R<()> {
+    let dir = state.dirs.root.clone();
+    let cmd = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(cmd).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+// ===== 代理切换（自动断开旧连接）=====
+
+/// 切换策略组节点；开启“切换后断开连接”时，关闭仍经过该策略组的连接
+pub async fn select_proxy_inner(app: &AppHandle, group: &str, node: &str) -> R<()> {
+    let state = app.state::<AppState>();
+    let s = state.settings();
+    let base = format!("http://127.0.0.1:{}", s.controller_port);
+    let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+    let resp = client
+        .put(format!("{base}/proxies/{}", tray::urlencode(group)))
+        .bearer_auth(&s.secret)
+        .json(&serde_json::json!({ "name": node }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("切换失败：HTTP {}", resp.status().as_u16()));
+    }
+    if s.auto_close_connections {
+        let snap: serde_json::Value = client.get(format!("{base}/connections")).bearer_auth(&s.secret).send().await.map_err(|e| e.to_string())?.json().await.unwrap_or_default();
+        for c in snap["connections"].as_array().into_iter().flatten() {
+            let through = c["chains"].as_array().is_some_and(|ch| ch.iter().any(|x| x.as_str() == Some(group)));
+            if through {
+                if let Some(id) = c["id"].as_str() {
+                    let _ = client.delete(format!("{base}/connections/{id}")).bearer_auth(&s.secret).send().await;
+                }
+            }
+        }
+    }
+    let _ = app.emit("proxies-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn select_proxy(app: AppHandle, group: String, node: String) -> R<()> {
+    select_proxy_inner(&app, &group, &node).await?;
+    tray::refresh(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn refresh_tray(app: AppHandle) {
+    tray::refresh(&app);
+}
+
+// ===== 系统工具 =====
+
+#[tauri::command]
+pub fn network_interfaces() -> Vec<crate::system::NetInterface> {
+    crate::system::interfaces()
+}
+
+#[tauri::command]
+pub fn env_command(state: State<'_, AppState>, shell: String) -> String {
+    crate::system::env_command(&state.settings(), &shell)
+}
+
+#[tauri::command]
+pub fn register_hotkeys(app: AppHandle) -> Vec<String> {
+    crate::hotkeys::register_all(&app)
+}
+
+#[tauri::command]
+pub fn hotkey_actions() -> Vec<(&'static str, &'static str)> {
+    crate::settings::HOTKEY_ACTIONS.to_vec()
+}
+
+#[tauri::command]
+pub fn open_dir(state: State<'_, AppState>, which: String) -> R<()> {
+    let dir = match which.as_str() {
+        "core" => state.dirs.core_home.clone(),
+        "logs" => state.dirs.logs.clone(),
+        "profiles" => state.dirs.profiles.clone(),
+        _ => state.dirs.root.clone(),
+    };
+    let cmd = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(cmd).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// 将文本写入用户在保存对话框中选择的文件（仅允许日志/文本/配置类扩展名）
+#[tauri::command]
+pub fn write_text_file(path: String, content: String) -> R<()> {
+    let lower = path.to_lowercase();
+    if ![".log", ".txt", ".yaml", ".yml", ".json", ".js"].iter().any(|e| lower.ends_with(e)) {
+        return Err("只能保存为 .log/.txt/.yaml/.json/.js 文件".into());
+    }
+    fs::write(&path, content).map_err(|e| format!("保存失败：{e}"))
+}
+
+#[tauri::command]
+pub fn read_text_file(path: String) -> R<String> {
+    let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err("文件过大".into());
+    }
+    fs::read_to_string(&path).map_err(|e| format!("读取失败：{e}"))
+}
+
+// ===== 备份与恢复 =====
+
+/// 恢复后重新加载内存中的设置与配置列表，并重启内核
+async fn reload_after_restore(app: &AppHandle) -> R<()> {
+    let state = app.state::<AppState>();
+    {
+        let mut s: Settings = crate::settings::load_json(&state.dirs.settings_file());
+        if s.secret.is_empty() {
+            s.secret = crate::settings::random_secret();
+        }
+        *state.settings.lock().unwrap() = s;
+        *state.profiles.lock().unwrap() = crate::settings::load_json(&state.dirs.profiles_file());
+        *state.aurasub.lock().unwrap() = crate::settings::load_json(&state.dirs.aurasub_file());
+    }
+    restart_core_inner(app).await?;
+    let _ = sysproxy::apply(&state);
+    crate::hotkeys::register_all(app);
+    emit_settings(app);
+    emit_profiles(app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn backup_local(state: State<'_, AppState>, path: String) -> R<()> {
+    if !path.to_lowercase().ends_with(".zip") {
+        return Err("备份文件必须是 .zip".into());
+    }
+    let data = crate::system::create_backup(&state.dirs.root)?;
+    fs::write(&path, data).map_err(|e| format!("保存备份失败：{e}"))
+}
+
+#[tauri::command]
+pub async fn restore_local(app: AppHandle, path: String) -> R<usize> {
+    let data = fs::read(&path).map_err(|e| format!("读取备份失败：{e}"))?;
+    let n = crate::system::restore_backup(&app.state::<AppState>().dirs.root, &data)?;
+    reload_after_restore(&app).await?;
+    Ok(n)
+}
+
+#[tauri::command]
+pub async fn webdav_backup(app: AppHandle) -> R<String> {
+    let state = app.state::<AppState>();
+    let data = crate::system::create_backup(&state.dirs.root)?;
+    let name = crate::system::backup_name();
+    crate::system::webdav_upload(&state.settings(), &name, data).await?;
+    Ok(name)
+}
+
+#[tauri::command]
+pub async fn webdav_list(app: AppHandle) -> R<Vec<String>> {
+    crate::system::webdav_list(&app.state::<AppState>().settings()).await
+}
+
+#[tauri::command]
+pub async fn webdav_restore(app: AppHandle, name: String) -> R<usize> {
+    let state = app.state::<AppState>();
+    let data = crate::system::webdav_download(&state.settings(), &name).await?;
+    let n = crate::system::restore_backup(&state.dirs.root, &data)?;
+    reload_after_restore(&app).await?;
+    Ok(n)
+}
+
+#[tauri::command]
+pub async fn webdav_delete(app: AppHandle, name: String) -> R<()> {
+    crate::system::webdav_delete(&app.state::<AppState>().settings(), &name).await
+}
+
+// ===== 链式代理 =====
+
+/// 新增/更新/删除一条自定义链路（proxies 为空表示删除）
+#[tauri::command]
+pub async fn set_relay_chain(app: AppHandle, name: String, proxies: Vec<String>) -> R<()> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("链路名称不能为空".into());
+    }
+    if proxies.len() == 1 {
+        return Err("链式代理至少需要两个节点".into());
+    }
+    let mut chains = app.state::<AppState>().settings().chains;
+    chains.retain(|c| c.name != name);
+    if !proxies.is_empty() {
+        chains.push(crate::settings::ProxyChain { name, proxies });
+    }
+    let value = serde_json::to_value(&chains).map_err(|e| e.to_string())?;
+    apply_patch(&app, serde_json::json!({ "chains": value })).await.map(|_| ())
+}

@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AuraClash — Desktop & Android Unified UI Prototype</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --background: #0b0e14;
+      --sidebar: #111622;
+      --card: #161c2a;
+      --border: rgba(255, 255, 255, 0.08);
+      --foreground: #f1f5f9;
+      --muted-foreground: #94a3b8;
+      --primary: #6366f1;
+      --primary-foreground: #ffffff;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(128, 128, 128, 0.25); border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(128, 128, 128, 0.45); }
+    @keyframes pulse-glow {
+      0%, 100% { opacity: 0.65; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.06); }
+    }
+    .glow-dot { animation: pulse-glow 2.4s infinite ease-in-out; }
+    .glass-panel {
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    #app-frame {
+      transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .android-mode {
+      width: 412px !important;
+      height: 820px !important;
+      margin: 12px auto !important;
+      border-radius: 36px !important;
+      border: 6px solid rgba(120, 120, 140, 0.35) !important;
+      box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.55) !important;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased select-none overflow-hidden h-screen flex flex-col items-center justify-center">
+
+  <!-- 整个应用可切换 Desktop 全屏 / Android 手机壳预览 -->
+  <div id="app-frame" class="w-full h-full flex flex-col bg-[var(--background)] overflow-hidden relative">
+
+    <!-- 顶部沉浸指挥栏 -->
+    <header class="h-12 border-b border-[var(--border)] bg-[var(--sidebar)] px-4 flex items-center justify-between shrink-0">
+      <div class="flex items-center gap-3">
+        <div id="win-dots" class="flex items-center gap-1.5">
+          <span class="w-3 h-3 rounded-full bg-rose-500/80 inline-block"></span>
+          <span class="w-3 h-3 rounded-full bg-amber-500/80 inline-block"></span>
+          <span class="w-3 h-3 rounded-full bg-emerald-500/80 inline-block"></span>
+        </div>
+        <div class="flex items-center gap-2 pl-2 border-l border-[var(--border)]">
+          <div class="w-6 h-6 rounded-lg bg-gradient-to-br from-indigo-500 via-purple-500 to-cyan-400 flex items-center justify-center text-white font-bold text-xs shadow-sm">
+            A
+          </div>
+          <span class="font-semibold text-sm tracking-tight">AuraClash</span>
+          <span id="kernel-badge" class="text-xs px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-medium flex items-center gap-1">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 glow-dot"></span>
+            <span id="kernel-text">Mihomo Alpha · eBPF TUN</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- 中间：Cmd+K 全局命令搜索框 -->
+      <button id="cmd-search-btn" onclick="toggleCommandPalette()" class="flex items-center gap-3 px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] transition text-xs text-[var(--muted-foreground)] w-72 justify-between shadow-inner">
+        <span class="flex items-center gap-2 truncate">
+          🔍 搜索节点、测试分流、聚合订阅...
+        </span>
+        <kbd class="px-1.5 py-0.5 text-xs bg-[var(--background)] border border-[var(--border)] rounded font-mono">⌘K</kbd>
+      </button>
+
+      <!-- 右侧：桌面/Android 视图切换器 + 代理模式胶囊 + 实时吞吐 -->
+      <div class="flex items-center gap-2.5">
+        <div class="flex items-center bg-[var(--card)] p-0.5 rounded-lg border border-indigo-500/40 text-xs">
+          <button onclick="setDeviceMode('desktop')" id="dev-desktop" class="px-2 py-1 rounded-md bg-indigo-500 text-white font-medium transition">💻 桌面端</button>
+          <button onclick="setDeviceMode('android')" id="dev-android" class="px-2 py-1 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">📱 Android</button>
+        </div>
+
+        <div id="mode-switcher" class="flex items-center bg-[var(--card)] p-0.5 rounded-lg border border-[var(--border)] text-xs">
+          <button onclick="setProxyMode('rule')" id="mode-rule" class="px-2 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-medium transition">规则</button>
+          <button onclick="setProxyMode('global')" id="mode-global" class="px-2 py-1 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">全局</button>
+          <button onclick="setProxyMode('direct')" id="mode-direct" class="px-2 py-1 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition">直连</button>
+        </div>
+
+        <div id="top-speed-pill" class="flex items-center gap-2 text-xs font-mono bg-[var(--card)] px-2.5 py-1 rounded-lg border border-[var(--border)]">
+          <span class="text-cyan-500">↓ <span id="top-dl">18.4 MB/s</span></span>
+          <span class="text-[var(--border)]">|</span>
+          <span class="text-purple-500">↑ <span id="top-ul">2.1 MB/s</span></span>
+        </div>
+      </div>
+    </header>
+
+    <!-- 主体容器：左侧桌面导航栏 + 右侧动态工作区 -->
+    <div class="flex-1 flex overflow-hidden">
+
+      <!-- 左侧高密度毛玻璃导航栏 -->
+      <aside id="desktop-sidebar" class="w-56 bg-[var(--sidebar)] border-r border-[var(--border)] flex flex-col justify-between p-3 shrink-0">
+        <div class="space-y-1">
+          <div class="px-2.5 py-1 text-xs font-semibold text-[var(--muted-foreground)] uppercase tracking-wider">核心监控</div>
+          <button onclick="switchTab('dashboard')" id="nav-dashboard" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] transition">
+            <span>📊 全息态势大屏</span>
+            <span class="text-xs opacity-80 font-mono">Live</span>
+          </button>
+
+          <button onclick="switchTab('proxies')" id="nav-proxies" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] transition">
+            <span>⚡ 三维节点矩阵</span>
+            <span class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-xs font-mono">64</span>
+          </button>
+
+          <button onclick="switchTab('subhub')" id="nav-subhub" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] transition">
+            <span>🔄 订阅聚合工坊</span>
+            <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 text-xs font-mono">AuraSub</span>
+          </button>
+
+          <button onclick="switchTab('connections')" id="nav-connections" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] transition">
+            <span>🕸️ 连接拓扑与回溯</span>
+            <span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-500 text-xs font-mono">142</span>
+          </button>
+
+          <div class="pt-2 px-2.5 py-1 text-xs font-semibold text-[var(--muted-foreground)] uppercase tracking-wider">编排与安全</div>
+
+          <button onclick="switchTab('rules')" id="nav-rules" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] transition">
+            <span>🧩 链式画布 & 覆写</span>
+            <span class="text-xs text-amber-500">Pro</span>
+          </button>
+
+          <button onclick="switchTab('diagnostics')" id="nav-diagnostics" class="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] transition">
+            <span>🛡️ 隐私与网络体检</span>
+          </button>
+        </div>
+
+        <div class="space-y-2.5 pt-3 border-t border-[var(--border)]">
+          <div class="p-2.5 rounded-xl bg-[var(--card)] border border-[var(--border)] space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium">TUN 虚拟网卡</span>
+              <input type="checkbox" checked class="accent-indigo-500 w-3.5 h-3.5 rounded cursor-pointer" />
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium">系统代理守卫</span>
+              <input type="checkbox" checked class="accent-indigo-500 w-3.5 h-3.5 rounded cursor-pointer" />
+            </div>
+            <div class="pt-1 border-t border-[var(--border)] flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>3 机场聚合池: 1.84 TB</span>
+              <span class="text-emerald-500">正常</span>
+            </div>
+            <div class="w-full h-1.5 bg-[var(--background)] rounded-full overflow-hidden">
+              <div class="bg-gradient-to-r from-indigo-500 to-cyan-400 h-full w-1/3 rounded-full"></div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右侧核心视图容器 -->
+      <main id="main-workspace" class="flex-1 overflow-y-auto p-5 space-y-5 bg-[var(--background)]">
+
+        <!-- TAB 1: 全息态势大屏 -->
+        <section id="view-dashboard" class="space-y-4">
+          <div id="bento-top-grid" class="grid grid-cols-4 gap-3.5">
+            <div class="p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] flex flex-col justify-between">
+              <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <span>当前主出口节点</span>
+                <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-mono">19 ms</span>
+              </div>
+              <div class="my-2">
+                <div class="text-sm font-semibold">🇭🇰 HKG-IEPL-01 · 极速专线</div>
+                <div class="text-xs text-[var(--muted-foreground)] mt-0.5">Hysteria2 · UDP QUIC · 原生解锁</div>
+              </div>
+              <div class="flex items-center gap-1.5 text-xs flex-wrap">
+                <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400">Claude ✓</span>
+                <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400">Netflix 4K ✓</span>
+                <span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400">GPT ✓</span>
+              </div>
+            </div>
+
+            <div class="p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] flex flex-col justify-between">
+              <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <span>下行实时峰值 (60fps)</span>
+                <span class="text-cyan-500 font-mono font-semibold">18.4 MB/s</span>
+              </div>
+              <div class="h-12 flex items-end pt-2">
+                <svg class="w-full h-full overflow-visible" viewBox="0 0 200 45" preserveAspectRatio="none">
+                  <defs>
+                    <linearGradient id="dlGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.45"/>
+                      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0.0"/>
+                    </linearGradient>
+                  </defs>
+                  <path d="M0,40 Q20,32 40,24 T80,18 T120,28 T160,8 T200,14 L200,45 L0,45 Z" fill="url(#dlGrad)"/>
+                  <path d="M0,40 Q20,32 40,24 T80,18 T120,28 T160,8 T200,14" fill="none" stroke="#06b6d4" stroke-width="2"/>
+                </svg>
+              </div>
+              <div class="flex justify-between text-xs text-[var(--muted-foreground)]">
+                <span>今日累计: 14.8 GB</span>
+                <span>18,420 pkt/s</span>
+              </div>
+            </div>
+
+            <div class="p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] flex flex-col justify-between">
+              <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <span>活跃套接字 & 内存</span>
+                <span class="text-purple-400 font-mono">28.4 MB</span>
+              </div>
+              <div class="my-1.5 flex items-baseline gap-3">
+                <span class="text-2xl font-bold font-mono">142</span>
+                <span class="text-xs text-[var(--muted-foreground)]">TCP: 98 · UDP: 44</span>
+              </div>
+              <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <span>Smart 权重收敛度</span>
+                <span class="text-emerald-500 font-mono">99.4% 最优</span>
+              </div>
+            </div>
+
+            <div class="p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] flex flex-col justify-between">
+              <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <span>AuraSub 聚合健康度</span>
+                <span class="text-indigo-400 font-mono">3 机场 + 2 家宽</span>
+              </div>
+              <div class="my-1.5 flex items-baseline gap-2">
+                <span class="text-2xl font-bold font-mono">64</span>
+                <span class="text-xs text-emerald-500">可用节点 (已剔除 7 失效)</span>
+              </div>
+              <div class="text-xs text-[var(--muted-foreground)] truncate">
+                上次自动清洗同步: 8 分钟前
+              </div>
+            </div>
+          </div>
+
+          <!-- 中部双栏 -->
+          <div id="bento-mid-grid" class="grid grid-cols-12 gap-4">
+            <div class="col-span-7 p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] space-y-3">
+              <div>
+                <h3 class="text-sm font-semibold">进程/应用级流量显微镜 (Per-App Telemetry)</h3>
+                <p class="text-xs text-[var(--muted-foreground)]">桌面端按进程名嗅探 / Android 端按 App 包名分流，支持一键绑定专属出口</p>
+              </div>
+              <div class="space-y-2">
+                <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] flex items-center justify-between">
+                  <div class="flex items-center gap-3">
+                    <div class="w-8 h-8 rounded-lg bg-indigo-500/15 text-indigo-400 flex items-center justify-center font-bold text-xs">CC</div>
+                    <div>
+                      <div class="text-xs font-semibold flex items-center gap-2">
+                        claude.exe (Claude Code CLI)
+                        <span class="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-400 font-mono text-xs">链式家宽组</span>
+                      </div>
+                      <div class="text-xs text-[var(--muted-foreground)] font-mono">api.anthropic.com:443 · 🇭🇰专线 ➔ 🇺🇸AT&T家宽</div>
+                    </div>
+                  </div>
+                  <div class="text-right font-mono text-xs">
+                    <div class="text-cyan-500 font-semibold">↓ 4.2 MB/s</div>
+                    <div class="text-[var(--muted-foreground)]">累计 1.24 GB</div>
+                  </div>
+                </div>
+
+                <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] flex items-center justify-between">
+                  <div class="flex items-center gap-3">
+                    <div class="w-8 h-8 rounded-lg bg-cyan-500/15 text-cyan-400 flex items-center justify-center font-bold text-xs">CR</div>
+                    <div>
+                      <div class="text-xs font-semibold flex items-center gap-2">
+                        chrome.exe / YouTube 4K
+                        <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 font-mono text-xs">🇭🇰 HKG-IEPL-01</span>
+                      </div>
+                      <div class="text-xs text-[var(--muted-foreground)] font-mono">googlevideo.com · Hysteria2 QUIC</div>
+                    </div>
+                  </div>
+                  <div class="text-right font-mono text-xs">
+                    <div class="text-cyan-500 font-semibold">↓ 12.8 MB/s</div>
+                    <div class="text-[var(--muted-foreground)]">累计 8.90 GB</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="col-span-5 p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] flex flex-col justify-between space-y-3">
+              <div>
+                <h3 class="text-sm font-semibold">场景化智能策略舱 (Smart Profiles)</h3>
+                <p class="text-xs text-[var(--muted-foreground)]">基于 Mihomo Smart 内核实时丢包率与抖动自动无缝热切换</p>
+              </div>
+              <div class="grid grid-cols-2 gap-2.5">
+                <div class="p-3 rounded-lg bg-[var(--background)] border border-indigo-500/50 cursor-pointer">
+                  <div class="text-xs font-semibold text-indigo-400">🤖 AI 编程防封号</div>
+                  <div class="text-xs font-medium mt-1">US-AT&T 静态家宽</div>
+                  <div class="text-xs text-[var(--muted-foreground)] mt-0.5 font-mono">Claude / OpenAI</div>
+                </div>
+                <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] cursor-pointer">
+                  <div class="text-xs font-semibold">🎬 4K 流媒体极速</div>
+                  <div class="text-xs font-medium mt-1">HKG-IEPL-01 (19ms)</div>
+                  <div class="text-xs text-[var(--muted-foreground)] mt-0.5 font-mono">Netflix / Disney+</div>
+                </div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-between text-xs">
+                <span>✨ <b>AuraSub 已自动将 2 个自建家宽挂载至专线跳板后方</b></span>
+                <button onclick="switchTab('subhub')" class="text-indigo-400 font-semibold hover:underline shrink-0 ml-2">管理订阅 →</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: 三维节点矩阵 -->
+        <section id="view-proxies" class="space-y-4 hidden">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h2 class="text-base font-semibold">三维节点矩阵 (Proxy Matrix & Chain Topology)</h2>
+              <p class="text-xs text-[var(--muted-foreground)]">展示近 30 分钟延迟迷你波形、协议栈、流媒体/AI 解锁徽章与所属机场来源</p>
+            </div>
+            <button onclick="triggerLatencyTest()" id="btn-ping" class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium shadow-sm">
+              ⚡ 并发真连接测速 + AI/流媒体解锁探测
+            </button>
+          </div>
+
+          <div id="proxy-grid" class="grid grid-cols-3 gap-3.5">
+            <div class="p-3.5 rounded-xl bg-[var(--card)] border-2 border-indigo-500 shadow-sm space-y-2.5 cursor-pointer">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold">🇭🇰 HKG-IEPL-01 · 极速专线</span>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-mono text-xs font-semibold" id="ping-1">19 ms</span>
+              </div>
+              <div class="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] font-mono flex-wrap">
+                <span class="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">Hysteria2</span>
+                <span class="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">主力机场A</span>
+                <span class="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500">丢包 0.0%</span>
+              </div>
+              <div class="pt-2 border-t border-[var(--border)] flex items-center justify-between">
+                <div class="flex items-center gap-1 text-xs">
+                  <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400">GPT</span>
+                  <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400">NF 4K</span>
+                </div>
+                <svg class="w-16 h-5" viewBox="0 0 60 20"><path d="M0,14 L12,12 L24,15 L36,11 L48,13 L60,10" fill="none" stroke="#10b981" stroke-width="2"/></svg>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--border)] hover:border-indigo-500/60 transition space-y-2.5 cursor-pointer">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold">🇺🇸 US-AT&T-静态家宽 (链式落地)</span>
+                <span class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500 font-mono text-xs font-semibold" id="ping-2">136 ms</span>
+              </div>
+              <div class="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] font-mono flex-wrap">
+                <span class="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">Socks5+TLS</span>
+                <span class="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-400">前置: HKG-IEPL-01</span>
+              </div>
+              <div class="pt-2 border-t border-[var(--border)] flex items-center justify-between">
+                <div class="flex items-center gap-1 text-xs">
+                  <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500">ISP 纯净度 100%</span>
+                  <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400">Claude 原生</span>
+                </div>
+                <svg class="w-16 h-5" viewBox="0 0 60 20"><path d="M0,12 L12,13 L24,12 L36,13 L48,12 L60,12" fill="none" stroke="#10b981" stroke-width="2"/></svg>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--border)] hover:border-indigo-500/60 transition space-y-2.5 cursor-pointer">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold">🇯🇵 TYO-IIJ-02 · 东京直连</span>
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 font-mono text-xs font-semibold" id="ping-3">42 ms</span>
+              </div>
+              <div class="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] font-mono flex-wrap">
+                <span class="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">VLESS-Reality</span>
+                <span class="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">备用机场B</span>
+              </div>
+              <div class="pt-2 border-t border-[var(--border)] flex items-center justify-between">
+                <div class="flex items-center gap-1 text-xs">
+                  <span class="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400">Gemini</span>
+                  <span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400">DMM</span>
+                </div>
+                <svg class="w-16 h-5" viewBox="0 0 60 20"><path d="M0,15 L12,14 L24,10 L36,12 L48,9 L60,11" fill="none" stroke="#10b981" stroke-width="2"/></svg>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: AuraSub 订阅聚合工坊 -->
+        <section id="view-subhub" class="space-y-4 hidden">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h2 class="text-base font-semibold">AuraSub 原生多订阅聚合与清洗工坊 (Built-in Sub-Store Engine)</h2>
+              <p class="text-xs text-[var(--muted-foreground)]">由 Rust 原生并发拉取多机场订阅 + 自建单节点，自动去重、正则重命名并合成统一策略组</p>
+            </div>
+            <button class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">
+              + 导入机场订阅 / 粘贴 vless/hy2/socks5 节点链接
+            </button>
+          </div>
+
+          <div class="grid grid-cols-3 gap-3.5">
+            <div class="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--border)] space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold">✈️ 主力 IEPL 专线机场</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-xs">已启用 · 38 节点</span>
+              </div>
+              <div class="text-xs text-[var(--muted-foreground)] font-mono">余量: 842 GB / 1000 GB · 12天后重置</div>
+              <div class="w-full h-1.5 bg-[var(--background)] rounded-full overflow-hidden">
+                <div class="bg-indigo-500 h-full w-4/5"></div>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-[var(--card)] border border-[var(--border)] space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold">🌏 备用按量 BGP 机场</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-500 text-xs">已启用 · 24 节点</span>
+              </div>
+              <div class="text-xs text-[var(--muted-foreground)] font-mono">余量: 1,020 GB (不限时按量包)</div>
+              <div class="w-full h-1.5 bg-[var(--background)] rounded-full overflow-hidden">
+                <div class="bg-cyan-500 h-full w-11/12"></div>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-[var(--card)] border border-indigo-500/40 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-semibold text-indigo-400">🏠 自建海外静态家宽池 (2个)</span>
+                <span class="px-2 py-0.5 rounded bg-purple-500/15 text-purple-400 text-xs">自动链式落地</span>
+              </div>
+              <div class="text-xs text-[var(--muted-foreground)] font-mono">🇺🇸 AT&T ISP / 🇬🇧 Virgin Media ISP</div>
+              <div class="text-xs text-emerald-500">✓ 已自动挂载「主力 IEPL 低延组」为前置跳板</div>
+            </div>
+          </div>
+
+          <div class="p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] space-y-3">
+            <h3 class="text-sm font-semibold">节点清洗与标准化流水线 (Node Processing Pipeline)</h3>
+            <div class="grid grid-cols-4 gap-3 text-xs">
+              <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-1">
+                <div class="font-semibold text-indigo-400">1. 垃圾广告过滤</div>
+                <div class="text-[var(--muted-foreground)]">自动剔除含 `官网/到期/剩余流量/群组/套餐` 的伪节点 (本次已过滤 5 个)</div>
+              </div>
+              <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-1">
+                <div class="font-semibold text-cyan-400">2. 标准化国旗重命名</div>
+                <div class="text-[var(--muted-foreground)]">统一格式化为：`[国旗] 地区缩写-线路类型-序号 [倍率]`</div>
+              </div>
+              <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-1">
+                <div class="font-semibold text-emerald-400">3. 协议与去重优选</div>
+                <div class="text-[var(--muted-foreground)]">相同入口 IP 与端口自动去重，优先保留 Hysteria2 / VLESS-Reality 节点</div>
+              </div>
+              <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-1">
+                <div class="font-semibold text-purple-400">4. 自动合成策略组</div>
+                <div class="text-[var(--muted-foreground)]">自动按地区与 AI/流媒体解锁能力注入到全局统一分流模板中</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: 连接拓扑与回溯调试 -->
+        <section id="view-connections" class="space-y-4 hidden">
+          <div>
+            <h2 class="text-base font-semibold">实时连接桑基流向 & 规则命中回溯器 (Connection Inspector)</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">点击任意一条连接，立即查看它命中了哪条规则行号，并可一键修正分流</p>
+          </div>
+          <div class="rounded-xl bg-[var(--card)] border border-[var(--border)] overflow-hidden">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-[var(--background)] text-[var(--muted-foreground)] border-b border-[var(--border)]">
+                <tr>
+                  <th class="p-3">目标主机 (SNI / Host)</th>
+                  <th class="p-3">发起进程/App</th>
+                  <th class="p-3">命中规则链 (Rule Trace)</th>
+                  <th class="p-3">实际代理链路</th>
+                  <th class="p-3 text-right">一键修正</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[var(--border)] font-mono">
+                <tr class="hover:bg-[var(--background)]">
+                  <td class="p-3 font-semibold text-[var(--foreground)]">api.anthropic.com:443</td>
+                  <td class="p-3">claude.exe</td>
+                  <td class="p-3 text-indigo-400">RuleSet(ai-provider) [Line #42]</td>
+                  <td class="p-3">🇭🇰HKG-01 ➔ 🇺🇸US-AT&T家宽</td>
+                  <td class="p-3 text-right">
+                    <button class="px-2 py-1 rounded bg-indigo-500/15 text-indigo-400">改写分流</button>
+                  </td>
+                </tr>
+                <tr class="hover:bg-[var(--background)]">
+                  <td class="p-3 font-semibold text-[var(--foreground)]">github.githubassets.com:443</td>
+                  <td class="p-3">chrome.exe</td>
+                  <td class="p-3 text-cyan-400">GeoSite(github) [Line #108]</td>
+                  <td class="p-3">主力组 ➔ 🇭🇰HKG-IEPL-01</td>
+                  <td class="p-3 text-right">
+                    <button class="px-2 py-1 rounded bg-indigo-500/15 text-indigo-400">改写分流</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- TAB 5: 规则画布与无代码覆写 -->
+        <section id="view-rules" class="space-y-4 hidden">
+          <div class="grid grid-cols-2 gap-4">
+            <div class="p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] space-y-3">
+              <h3 class="text-sm font-semibold">域名/进程分流沙盒模拟器 (Rule Simulator)</h3>
+              <div class="flex gap-2">
+                <input type="text" value="https://claude.ai/chats" class="flex-1 px-3 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs font-mono" />
+                <button class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium">模拟追踪</button>
+              </div>
+              <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-1.5 text-xs font-mono">
+                <div class="text-emerald-500">✓ 1. Fake-IP 映射: 198.18.0.42 (0.1ms)</div>
+                <div class="text-emerald-500">✓ 2. TLS SNI 嗅探: claude.ai</div>
+                <div class="text-indigo-400">✓ 3. 命中规则: RULE-SET,ai-anthropic,🤖 AIGC 链式家宽组</div>
+                <div class="text-cyan-400">✓ 4. 最终出口: 🇭🇰 HKG-IEPL-01 (跳板) ➔ 🇺🇸 US-AT&T (落地)</div>
+              </div>
+            </div>
+
+            <div class="p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] space-y-3">
+              <h3 class="text-sm font-semibold">零代码模块化覆写中心 (Mixin Store)</h3>
+              <div class="space-y-2 text-xs">
+                <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] flex items-center justify-between">
+                  <div>
+                    <div class="font-semibold">🔗 自动链式住宅代理构建器 (Dialer-Proxy Builder)</div>
+                    <div class="text-[var(--muted-foreground)]">自动将高速机场专线设为自建静态家宽的前置跳板</div>
+                  </div>
+                  <span class="px-2 py-1 rounded bg-emerald-500/15 text-emerald-500 font-medium">已启用</span>
+                </div>
+                <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] flex items-center justify-between">
+                  <div>
+                    <div class="font-semibold">📱 Android 分应用代理智能白名单 (Per-App VPN)</div>
+                    <div class="text-[var(--muted-foreground)]">Android 端自动绕过国内银行/支付与本地局域网投屏 App</div>
+                  </div>
+                  <span class="px-2 py-1 rounded bg-emerald-500/15 text-emerald-500 font-medium">已启用</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 6: 隐私与网络体检 -->
+        <section id="view-diagnostics" class="space-y-4 hidden">
+          <div class="p-4 rounded-xl bg-[var(--card)] border border-[var(--border)] space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-base font-semibold">全链路安全与隐匿性体检 (Privacy & Network Doctor)</h2>
+              <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-500 text-xs font-semibold">综合安全评分: 99 / 100</span>
+            </div>
+            <div class="grid grid-cols-3 gap-3 text-xs">
+              <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                <div class="text-[var(--muted-foreground)]">出口 IP 欺诈风险 (Scamalytics)</div>
+                <div class="text-base font-bold text-emerald-500 my-1">Score: 0 (原生 ISP 住宅)</div>
+                <div class="font-mono text-[var(--muted-foreground)]">ASN: AS7018 AT&T Services</div>
+              </div>
+              <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                <div class="text-[var(--muted-foreground)]">DNS 泄漏测试 (EDNS)</div>
+                <div class="text-base font-bold text-emerald-500 my-1">0 境内递归暴露</div>
+                <div class="font-mono text-[var(--muted-foreground)]">Fake-IP + 远端 DoH 加密</div>
+              </div>
+              <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)]">
+                <div class="text-[var(--muted-foreground)]">NAT 类型检测 (STUN)</div>
+                <div class="text-base font-bold text-cyan-400 my-1">Full Cone (NAT 1)</div>
+                <div class="font-mono text-[var(--muted-foreground)]">UDP 联机与语音通话极佳</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+
+    <!-- Android 专属底部毛玻璃灵动导航栏 -->
+    <nav id="android-bottom-nav" class="hidden h-16 border-t border-[var(--border)] bg-[var(--sidebar)] px-2 items-center justify-around shrink-0 text-xs">
+      <button onclick="switchTab('dashboard')" class="flex flex-col items-center gap-1 text-indigo-400 font-medium">
+        <span>📊</span><span>态势</span>
+      </button>
+      <button onclick="switchTab('proxies')" class="flex flex-col items-center gap-1 text-[var(--muted-foreground)]">
+        <span>⚡</span><span>节点</span>
+      </button>
+      <button onclick="switchTab('subhub')" class="flex flex-col items-center gap-1 text-[var(--muted-foreground)]">
+        <span>🔄</span><span>聚合订阅</span>
+      </button>
+      <button onclick="switchTab('connections')" class="flex flex-col items-center gap-1 text-[var(--muted-foreground)]">
+        <span>🕸️</span><span>连接</span>
+      </button>
+      <button onclick="switchTab('rules')" class="flex flex-col items-center gap-1 text-[var(--muted-foreground)]">
+        <span>🧩</span><span>策略</span>
+      </button>
+    </nav>
+
+  </div>
+
+  <!-- 全局 Cmd+K 命令面板模态框 -->
+  <div id="cmd-modal" onclick="toggleCommandPalette()" class="fixed inset-0 bg-black/50 glass-panel hidden items-center justify-center z-50">
+    <div onclick="event.stopPropagation()" class="w-[480px] rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-2xl overflow-hidden">
+      <div class="p-3.5 border-b border-[var(--border)] flex items-center gap-2.5">
+        <input type="text" placeholder="输入命令：如 '聚合刷新全部机场'、'为什么 claude.ai 很慢'..." class="w-full bg-transparent text-xs outline-none" autofocus />
+        <button onclick="toggleCommandPalette()" class="text-xs px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">ESC</button>
+      </div>
+      <div class="p-2 space-y-1 text-xs">
+        <div onclick="switchTab('subhub');toggleCommandPalette()" class="p-2 rounded-lg hover:bg-[var(--background)] cursor-pointer flex justify-between">
+          <span>🔄 打开 AuraSub 多机场订阅聚合与节点清洗工坊</span>
+          <span class="text-[var(--muted-foreground)] font-mono">⌘U</span>
+        </div>
+        <div onclick="switchTab('proxies');toggleCommandPalette()" class="p-2 rounded-lg hover:bg-[var(--background)] cursor-pointer flex justify-between">
+          <span>⚡ 并发真连接测速 + AI/流媒体解锁探测</span>
+          <span class="text-[var(--muted-foreground)] font-mono">⌘T</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tabs = ['dashboard', 'proxies', 'subhub', 'connections', 'rules', 'diagnostics'];
+    function switchTab(activeId) {
+      tabs.forEach(id => {
+        const view = document.getElementById('view-' + id);
+        const nav = document.getElementById('nav-' + id);
+        if (view) {
+          if (id === activeId) view.classList.remove('hidden');
+          else view.classList.add('hidden');
+        }
+        if (nav) {
+          if (id === activeId) {
+            nav.className = "w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] transition";
+          } else {
+            nav.className = "w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)] transition";
+          }
+        }
+      });
+    }
+
+    function setDeviceMode(mode) {
+      const frame = document.getElementById('app-frame');
+      const sidebar = document.getElementById('desktop-sidebar');
+      const bottomNav = document.getElementById('android-bottom-nav');
+      const cmdBtn = document.getElementById('cmd-search-btn');
+      const winDots = document.getElementById('win-dots');
+      const speedPill = document.getElementById('top-speed-pill');
+      const bentoTop = document.getElementById('bento-top-grid');
+      const bentoMid = document.getElementById('bento-mid-grid');
+      const proxyGrid = document.getElementById('proxy-grid');
+      const kernelText = document.getElementById('kernel-text');
+
+      if (mode === 'android') {
+        frame.classList.add('android-mode');
+        sidebar.classList.add('hidden');
+        bottomNav.classList.remove('hidden');
+        bottomNav.classList.add('flex');
+        cmdBtn.classList.add('hidden');
+        winDots.classList.add('hidden');
+        speedPill.classList.add('hidden');
+        bentoTop.className = 'grid grid-cols-2 gap-2.5';
+        bentoMid.className = 'grid grid-cols-1 gap-3';
+        proxyGrid.className = 'grid grid-cols-1 gap-2.5';
+        kernelText.textContent = 'VpnService · TUN';
+        document.getElementById('dev-android').className = 'px-2 py-1 rounded-md bg-indigo-500 text-white font-medium transition';
+        document.getElementById('dev-desktop').className = 'px-2 py-1 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+      } else {
+        frame.classList.remove('android-mode');
+        sidebar.classList.remove('hidden');
+        bottomNav.classList.add('hidden');
+        bottomNav.classList.remove('flex');
+        cmdBtn.classList.remove('hidden');
+        winDots.classList.remove('hidden');
+        speedPill.classList.remove('hidden');
+        bentoTop.className = 'grid grid-cols-4 gap-3.5';
+        bentoMid.className = 'grid grid-cols-12 gap-4';
+        proxyGrid.className = 'grid grid-cols-3 gap-3.5';
+        kernelText.textContent = 'Mihomo Alpha · eBPF TUN';
+        document.getElementById('dev-desktop').className = 'px-2 py-1 rounded-md bg-indigo-500 text-white font-medium transition';
+        document.getElementById('dev-android').className = 'px-2 py-1 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition';
+      }
+    }
+
+    function setProxyMode(mode) {
+      ['rule', 'global', 'direct'].forEach(m => {
+        const btn = document.getElementById('mode-' + m);
+        if (m === mode) {
+          btn.className = "px-2 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-medium transition";
+        } else {
+          btn.className = "px-2 py-1 rounded-md text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition";
+        }
+      });
+    }
+
+    function toggleCommandPalette() {
+      const modal = document.getElementById('cmd-modal');
+      modal.classList.toggle('hidden');
+      modal.classList.toggle('flex');
+    }
+
+    function triggerLatencyTest() {
+      const btn = document.getElementById('btn-ping');
+      btn.textContent = '⏳ 正在并发探测 RTT 与 AI/流媒体解锁...';
+      setTimeout(() => {
+        document.getElementById('ping-1').textContent = (16 + Math.floor(Math.random() * 6)) + ' ms';
+        document.getElementById('ping-2').textContent = (130 + Math.floor(Math.random() * 10)) + ' ms';
+        document.getElementById('ping-3').textContent = (38 + Math.floor(Math.random() * 9)) + ' ms';
+        btn.textContent = '⚡ 并发真连接测速 + AI/流媒体解锁探测';
+      }, 600);
+    }
+
+    setInterval(() => {
+      const dl = (14 + Math.random() * 8).toFixed(1);
+      const ul = (1.2 + Math.random() * 1.8).toFixed(1);
+      document.getElementById('top-dl').textContent = dl + ' MB/s';
+      document.getElementById('top-ul').textContent = ul + ' MB/s';
+    }, 1800);
+  </script>
+</body>
+</html>
