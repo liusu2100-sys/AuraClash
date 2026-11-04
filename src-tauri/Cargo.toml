@@ -10,6 +10,11 @@ rust-version = "1.80"
 name = "auraclash_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# 安装包必须打开。关掉时界面会去连 tauri.conf.json 里的 devUrl（本机 1420 端口）。
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -22,12 +27,13 @@ percent-encoding = "2.3.2"
 rand = "0.9.5"
 regex = "1.13.1"
 reqwest = { version = "0.13.3", default-features = false, features = ["rustls", "json", "gzip", "http2", "charset"] }
-rquickjs = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+webpki-roots = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serde_yaml = "0.9.34"
 sysproxy = "0.3.0"
-tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
+tauri = { version = "2", features = ["image-png", "image-ico"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
@@ -38,7 +44,17 @@ uuid = { version = "1.20.0", features = ["v4"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+rquickjs = "0.10"
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-updater = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }

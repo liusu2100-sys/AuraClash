@@ -82,6 +82,23 @@ impl FetchOptions {
     }
 }
 
+/// Mozilla 根证书的 rustls 配置。
+///
+/// reqwest 0.13 的 `rustls` 特性默认走 `rustls-platform-verifier`。安卓上这个校验器
+/// 必须先注入 JVM Context，否则握手时 `expect` 会 panic。panic 发生在 Tauri 的命令任务里，
+/// 前端的 `invoke` 永远等不到回调，导入订阅就表现为卡死。这里改用内置根证书，不进 JNI。
+pub fn mozilla_tls_config() -> Result<rustls::ClientConfig, String> {
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("TLS 初始化失败: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
 fn client(proxy_port: Option<u16>, opts: &FetchOptions) -> Result<reqwest::Client, String> {
     let ua = if opts.user_agent.is_empty() { USER_AGENT } else { opts.user_agent.as_str() };
     let mut b = reqwest::Client::builder()
@@ -90,6 +107,11 @@ fn client(proxy_port: Option<u16>, opts: &FetchOptions) -> Result<reqwest::Clien
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
         .no_proxy();
+    // 允许无效证书时 reqwest 自己换成不校验的验证器，不会碰到平台校验器。
+    #[cfg(target_os = "android")]
+    if !opts.allow_insecure {
+        b = b.tls_backend_preconfigured(mozilla_tls_config()?);
+    }
     if let Some(port) = proxy_port {
         let p = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).map_err(|e| e.to_string())?;
         b = b.proxy(p);
@@ -250,6 +272,12 @@ pub async fn run_aurasub(cfg: &mut AuraSubConfig, proxy_port: Option<u16>, user_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mozilla_roots_build() {
+        let cfg = mozilla_tls_config().unwrap();
+        assert_eq!(cfg.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+    }
 
     #[test]
     fn filename_parsing() {

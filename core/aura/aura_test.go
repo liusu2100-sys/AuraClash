@@ -95,6 +95,75 @@ func TestParseIPAPI(t *testing.T) {
 	if info.ASN != "AS15169" || info.CountryCode != "US" || !info.IsDatacenter || info.AbuseScore < 0.003 || info.AbuseScore > 0.004 {
 		t.Errorf("解析结果不符: %+v", info)
 	}
+	if !info.AbuseKnown {
+		t.Fatal("有 abuser_score 时应标记为有滥用依据")
+	}
+	if info.Quality == nil || info.Quality.Score != 70 || info.Quality.Label != "良好" || info.Quality.TypeLabel != "机房" {
+		t.Errorf("质量评分不符: %+v", info.Quality)
+	}
+}
+
+func TestScoreResidential(t *testing.T) {
+	body := `{"ip":"203.0.113.10","is_datacenter":false,"is_proxy":false,"is_vpn":false,"is_mobile":false,
+	"company":{"name":"AT&T Services","type":"isp","network":"203.0.113.0/24","abuser_score":"0.0008 (Very Low)"},
+	"asn":{"asn":7018,"org":"AT&T Services, Inc.","type":"isp","route":"203.0.113.0/24"},
+	"location":{"country":"United States","country_code":"US","city":"Dallas","latitude":32.78,"longitude":-96.8},"rir":"ARIN"}`
+	info, err := ParseIPAPI([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Quality == nil || info.Quality.Score != 100 || info.Quality.Label != "优秀" || info.Quality.Risk != 0 || info.Quality.RiskLabel != "极低" || info.Network != "203.0.113.0/24" || info.RIR != "ARIN" {
+		t.Fatalf("住宅评分不符: %+v quality=%+v", info, info.Quality)
+	}
+	var ai string
+	for _, s := range info.Quality.Scenes {
+		if s.Name == "AI 工具" {
+			ai = s.Fit
+		}
+	}
+	if ai != "good" {
+		t.Errorf("AI 场景应为推荐，得到 %s", ai)
+	}
+	if !publicIP(netip.MustParseAddr("1.1.1.1")) {
+		t.Error("1.1.1.1 应为公网")
+	}
+	if publicIP(netip.MustParseAddr("100.64.0.1")) || publicIP(netip.MustParseAddr("192.168.1.1")) || publicIP(netip.MustParseAddr("127.0.0.1")) {
+		t.Error("内网地址被当成公网")
+	}
+	if q := nonPublicInfo("192.168.1.1").Quality; q == nil || q.Label != "不适用" || q.Score != 0 {
+		t.Errorf("非公网结果不符: %+v", q)
+	}
+}
+
+func TestApplyRDAP(t *testing.T) {
+	info := &IPInfo{IP: "49.87.145.45", CountryCode: "CN"}
+	body := `{"country":"CN","port43":"whois.apnic.net","cidr0_cidrs":[{"v4prefix":"49.64.0.0","length":11}]}`
+	if !applyRDAP(info, []byte(body)) {
+		t.Fatal("解析失败")
+	}
+	finishQuality(info)
+	if info.RegisteredCountry != "CN" || info.RIR != "APNIC" || info.Network != "49.64.0.0/11" || !info.IsNative || !info.IsResidential {
+		t.Fatalf("注册信息不符: %+v", info)
+	}
+	if info.Quality == nil || info.Quality.TypeLabel != "家庭宽带" {
+		t.Fatalf("类型不符: %+v", info.Quality)
+	}
+}
+
+func TestApplyIPAPIComMarksHosting(t *testing.T) {
+	info, err := ParseIPAPI([]byte(`{"ip":"1.1.1.1","company":"Cloudflare","asn":"AS13335 Cloudflare, Inc.","city":"Brisbane","country":"Australia"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"status":"success","country":"Australia","countryCode":"AU","city":"South Brisbane","lat":-27.47,"lon":153.01,"isp":"Cloudflare, Inc","org":"APNIC and Cloudflare DNS Resolver project","as":"AS13335 Cloudflare, Inc.","mobile":false,"proxy":false,"hosting":true}`
+	if !applyIPAPICom(info, []byte(body)) {
+		t.Fatal("解析失败")
+	}
+	q := ScoreQuality(info)
+	info.Quality = &q
+	if !info.IsDatacenter || info.CountryCode != "AU" || info.Quality.TypeLabel != "机房" || info.Quality.Score != 75 {
+		t.Fatalf("机房补全不符: %+v quality=%+v", info, info.Quality)
+	}
 }
 
 func TestTraceField(t *testing.T) {
@@ -108,6 +177,9 @@ func TestParseIPAPIFreeTier(t *testing.T) {
 	info, err := ParseIPAPI([]byte(body))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if info.AbuseKnown || (info.Quality != nil && info.Quality.Risk != -1) {
+		t.Fatalf("免费档没有滥用字段，不能给出风险值: known=%v quality=%+v", info.AbuseKnown, info.Quality)
 	}
 	if info.ASN != "AS2914" || info.Org != "NTT America, Inc." || info.Country != "United States" {
 		t.Errorf("解析结果不符: %+v", info)

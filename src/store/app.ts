@@ -87,6 +87,7 @@ interface AppStore {
   dismiss(id: number): void;
 
   refreshProxies(): Promise<void>;
+  toggleCore(): Promise<void>;
   selectProxy(group: string, name: string): Promise<void>;
   testNodes(names: string[]): Promise<void>;
   testGroup(group: string): Promise<void>;
@@ -159,6 +160,7 @@ export const useApp = create<AppStore>((set, get) => ({
       });
       b.onEvent<Profile[]>('profiles-changed', (p) => set({ profiles: p }));
       b.onEvent<string>('core-error', (e) => get().toast('error', String(e)));
+      b.onEvent<string>('admin-restart', (e) => get().toast('info', String(e)));
       b.onEvent('proxies-changed', () => void get().refreshProxies());
       b.onEvent<string>('copy-text', (text) => {
         void navigator.clipboard.writeText(text).then(
@@ -175,6 +177,8 @@ export const useApp = create<AppStore>((set, get) => ({
       b.onEvent('sysproxy-restored', () => get().toast('info', '系统代理被其他程序修改，已自动恢复'));
 
       startStreams(b);
+      // 内核未启动时也要从订阅配置读出节点，否则概览会一直显示「暂无出口」
+      void get().refreshProxies();
       // 启动 8 秒后静默检查更新
       if (b.kind === 'tauri' && settings.autoCheckUpdate) {
         setTimeout(() => {
@@ -208,23 +212,61 @@ export const useApp = create<AppStore>((set, get) => ({
   },
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
+  async toggleCore() {
+    const b = get().backend;
+    if (!b) return;
+    const wasRunning = get().status.running;
+    set((s) => ({ status: { ...s.status, starting: !wasRunning } }));
+    try {
+      const st = wasRunning ? await b.stopCore() : await b.restartCore();
+      set({ status: st });
+      if (!wasRunning && !st.running && st.error) get().toast('info', st.error);
+      else get().toast('success', st.running ? '内核已启动' : '内核已停止');
+      if (st.running) {
+        void get().refreshProxies();
+        void get().refreshRules();
+      }
+    } catch (e) {
+      set((s) => ({ status: { ...s.status, starting: false } }));
+      get().toast('error', String(e));
+    }
+  },
   async refreshProxies() {
     const b = get().backend;
     if (!b) return;
+    const fromProfile = !get().status.running;
     try {
-      set({ proxies: await b.getProxies() });
+      const next = fromProfile ? await b.profileProxies() : await b.getProxies();
+      if (fromProfile) {
+        const prev = get().proxies;
+        for (const [name, item] of Object.entries(next)) {
+          const old = prev[name];
+          const picked = old?.now;
+          if (picked && item.all?.includes(picked)) item.now = picked;
+          if (old?.history?.length) item.history = old.history;
+        }
+      }
+      set({ proxies: next });
     } catch {
-      // 内核未就绪
+      if (!fromProfile) {
+        try {
+          set({ proxies: await b.profileProxies() });
+        } catch {
+          // 内核未就绪，配置里也没有节点
+        }
+      }
     }
   },
   async selectProxy(group, name) {
     const b = get().backend;
     if (!b) return;
     set((s) => ({ proxies: { ...s.proxies, [group]: { ...s.proxies[group], now: name } } }));
-    try {
-      await b.selectProxy(group, name);
-    } catch (e) {
-      get().toast('error', `切换失败：${e}`);
+    if (get().status.running) {
+      try {
+        await b.selectProxy(group, name);
+      } catch (e) {
+        get().toast('error', `切换失败：${e}`);
+      }
     }
     void get().refreshProxies();
   },
@@ -232,21 +274,25 @@ export const useApp = create<AppStore>((set, get) => ({
     const b = get().backend;
     const url = get().settings?.testUrl ?? 'https://www.gstatic.com/generate_204';
     if (!b) return;
+    const offline = !get().status.running;
     set((s) => ({ testing: new Set([...s.testing, ...names]) }));
     const queue = [...names];
     const worker = async () => {
       while (queue.length) {
         const n = queue.shift()!;
-        await b.testDelay(n, url);
+        const delay = offline ? await b.profileDelay(n, get().settings?.testTimeoutMs ?? 5000) : await b.testDelay(n, url);
         set((s) => {
           const t = new Set(s.testing);
           t.delete(n);
-          return { testing: t };
+          const proxies = offline && s.proxies[n]
+            ? { ...s.proxies, [n]: { ...s.proxies[n], history: [...s.proxies[n].history, { time: new Date().toISOString(), delay }].slice(-20) } }
+            : s.proxies;
+          return { testing: t, proxies };
         });
       }
     };
     await Promise.all(Array.from({ length: 8 }, worker));
-    await get().refreshProxies();
+    if (!offline) await get().refreshProxies();
   },
   async testGroup(group) {
     const b = get().backend;
@@ -261,6 +307,10 @@ export const useApp = create<AppStore>((set, get) => ({
   async probe(names) {
     const b = get().backend;
     if (!b || names.length === 0) return;
+    if (!get().status.running) {
+      get().toast('info', '内核未启动，暂时无法检测解锁');
+      return;
+    }
     set((s) => ({ probing: new Set([...s.probing, ...names]) }));
     try {
       const res = await b.probe(names);

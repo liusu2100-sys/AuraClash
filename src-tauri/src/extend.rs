@@ -6,6 +6,7 @@
 
 use serde::Serialize;
 use serde_yaml::{Mapping, Value};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::time::{Duration, Instant};
 
 /// 由应用设置接管、扩展不能修改的顶层字段
@@ -144,6 +145,17 @@ pub fn run_script(cfg: &Mapping, script: &str, profile_name: &str, scope: &str, 
     if script.trim().is_empty() {
         return Ok(cfg.clone());
     }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (cfg, profile_name, scope, notices);
+        return Err("Android 版暂不支持扩展脚本".into());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    run_script_desktop(cfg, script, profile_name, scope, notices)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn run_script_desktop(cfg: &Mapping, script: &str, profile_name: &str, scope: &str, notices: &mut Vec<Notice>) -> Result<Mapping, String> {
     let input = serde_json::to_string(&Value::Mapping(cfg.clone())).map_err(|e| e.to_string())?;
     let rt = rquickjs::Runtime::new().map_err(|e| e.to_string())?;
     rt.set_memory_limit(128 * 1024 * 1024);

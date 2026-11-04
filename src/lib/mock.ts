@@ -418,6 +418,10 @@ export function createMockBackend(): Backend {
       await sleep(600);
       return { running: true, starting: false, version: 'v1.19.33' };
     },
+    stopCore: async () => {
+      await sleep(200);
+      return { running: false, starting: false };
+    },
     coreLog: async () => 'time="2026-10-28T09:12:01+08:00" level=info msg="Start initial configuration in progress"\ntime="2026-10-28T09:12:01+08:00" level=info msg="Initial configuration complete, total time: 38ms"\ntime="2026-10-28T09:12:01+08:00" level=info msg="RESTful API listening at: 127.0.0.1:19097"\ntime="2026-10-28T09:12:01+08:00" level=info msg="Mixed(http+socks) proxy listening at: 127.0.0.1:7899"',
     listProfiles: async () => profiles,
     importProfile: async (url, name) => {
@@ -568,6 +572,9 @@ export function createMockBackend(): Backend {
       await sleep(500);
       return true;
     },
+    restartAsAdmin: async () => {
+      throw new Error('浏览器预览不能请求管理员权限');
+    },
     openDataDir: async () => {},
     onEvent: (name, cb) => {
       const set = listeners.get(name) ?? new Set();
@@ -579,6 +586,12 @@ export function createMockBackend(): Backend {
     getProxies: async () => {
       await sleep(80);
       return structuredClone(proxies);
+    },
+    profileProxies: async () => structuredClone(proxies),
+    profileDelay: async (name) => {
+      await sleep(rand(40, 180));
+      const n = NODES.find((x) => x.name === name);
+      return n ? Math.round(n.base * rand(0.85, 1.25)) : 0;
     },
     selectProxy: async (group, name) => {
       if (proxies[group]) proxies[group].now = name;
@@ -669,12 +682,43 @@ export function createMockBackend(): Backend {
       await sleep(rand(1200, 2400));
       return Object.fromEntries(names.map((n) => [n, probeFor(n)]));
     },
-    ipInfo: async (proxy) => {
+    ipInfo: async (proxy, ip) => {
       await sleep(900);
-      const home = proxy.includes('家宽') || proxy.includes('AI');
+      const home = !ip && (proxy.includes('家宽') || proxy.includes('AI'));
       return home
-        ? { ip: '203.0.113.10', country: 'United States', countryCode: 'US', city: 'Dallas', asn: 'AS7018', org: 'AT&T Services, Inc.', type: 'isp', isDatacenter: false, isProxy: false, isVpn: false, abuseScore: 0.0008, latencyMs: 612 }
-        : { ip: '103.152.220.18', country: 'Hong Kong', countryCode: 'HK', city: 'Hong Kong', asn: 'AS9312', org: 'xTom Hong Kong Limited', type: 'hosting', isDatacenter: true, isProxy: false, isVpn: true, abuseScore: 0.0123, latencyMs: 188 };
+        ? {
+            ip: ip || '203.0.113.10', country: 'United States', countryCode: 'US', city: 'Dallas', latitude: 32.78, longitude: -96.8,
+            asn: 'AS7018', org: 'AT&T Services, Inc.', company: 'AT&T Services', network: '203.0.113.0/24', rir: 'ARIN',
+            type: 'isp', isDatacenter: false, isProxy: false, isVpn: false, abuseScore: 0.0008, latencyMs: 612,
+            quality: {
+              score: 100, level: 'good', label: '纯净', typeLabel: '住宅/运营商', factors: [],
+              scenes: [
+                { name: 'AI 工具', fit: 'good', detail: '住宅出口，且地区常见于 Claude、ChatGPT 等服务' },
+                { name: 'TikTok 直播', fit: 'good', detail: '住宅网络，地区也适合作为直播参考' },
+                { name: 'Facebook 运营', fit: 'good', detail: '未见明显代理或机房标记' },
+                { name: '流媒体', fit: 'good', detail: '评分足够，实际解锁以体检页实测为准' },
+              ],
+            },
+          }
+        : {
+            ip: ip || '103.152.220.18', country: 'Hong Kong', countryCode: 'HK', city: 'Hong Kong', latitude: 22.32, longitude: 114.17,
+            asn: 'AS9312', org: 'xTom Hong Kong Limited', company: 'xTom Hong Kong Limited', network: '103.152.220.0/24', rir: 'APNIC',
+            type: 'hosting', isDatacenter: true, isProxy: false, isVpn: true, abuseScore: 0.0123, latencyMs: 188,
+            quality: {
+              score: 45, level: 'bad', label: '风险', typeLabel: '机房',
+              factors: [
+                { label: '存在滥用记录', delta: -15, detail: '滥用评分高于常见住宅网络' },
+                { label: '机房 IP', delta: -25, detail: '数据中心地址更容易被识别为非住宅网络' },
+                { label: 'VPN 出口', delta: -15, detail: '地址被标记为 VPN' },
+              ],
+              scenes: [
+                { name: 'AI 工具', fit: 'warn', detail: '可能可用，机房、VPN 或地区仍可能要求额外验证' },
+                { name: 'TikTok 直播', fit: 'bad', detail: '机房或高风险出口容易被直播风控' },
+                { name: 'Facebook 运营', fit: 'bad', detail: '代理、Tor 或高滥用记录不适合运营账号' },
+                { name: '流媒体', fit: 'warn', detail: '可能可用，解锁结果以实测为准' },
+              ],
+            },
+          };
     },
     siteTest: async (urls) => {
       await sleep(rand(500, 1300));

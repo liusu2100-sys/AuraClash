@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
-	"time"
 
 	"github.com/auraclash/aura-core/aura"
 
@@ -126,16 +125,4 @@ func main() {
 	}
 	<-sig
 	executor.Shutdown()
-}
-
-// watchParentExit 在父进程（AuraClash 界面）异常退出后关闭内核，避免遗留孤儿进程占用端口与 TUN。
-func watchParentExit(sig chan<- os.Signal) {
-	ppid := os.Getppid()
-	for range time.Tick(time.Second) {
-		if p := os.Getppid(); p != ppid || p == 1 {
-			log.Warnln("[Aura] 父进程已退出，内核随之关闭")
-			sig <- syscall.SIGTERM
-			return
-		}
-	}
 }

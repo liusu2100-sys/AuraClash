@@ -5,14 +5,44 @@ use crate::state::{AppState, CoreStatus};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+#[cfg(desktop)]
+use std::process::Stdio;
+use std::time::Duration;
+#[cfg(desktop)]
+use std::time::Instant;
 
+/// Tauri `externalBin` 要求文件名带目标三元组，例如 `aura-core-x86_64-pc-windows-msvc.exe`。
+pub fn core_binary_name() -> String {
+    let triple = env!("TAURI_ENV_TARGET_TRIPLE");
+    if cfg!(windows) {
+        format!("aura-core-{triple}.exe")
+    } else {
+        format!("aura-core-{triple}")
+    }
+}
+
+/// 查找 AuraCore。优先可执行文件旁边（Tauri 开发/安装目录），其次 `src-tauri/binaries`。
 pub fn core_binary() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let name = if cfg!(windows) { "aura-core.exe" } else { "aura-core" };
-    dir.join(name)
+    let name = core_binary_name();
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(&name));
+            // `cargo test` 的可执行文件在 target/debug/deps 下，sidecar 在上一层
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join(&name));
+            }
+        }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(&name));
+    let plain = if cfg!(windows) { "aura-core.exe" } else { "aura-core" };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(plain));
+        }
+    }
+    candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(name))
 }
 
 pub fn controller_url(state: &AppState) -> String {
@@ -81,6 +111,7 @@ pub fn log_tail(state: &AppState, max_bytes: u64) -> String {
 }
 
 /// 从日志中提取最后一条致命错误，便于向用户展示
+#[cfg(any(desktop, test))]
 fn last_error_line(log: &str) -> Option<String> {
     log.lines()
         .rev()
@@ -91,11 +122,13 @@ fn last_error_line(log: &str) -> Option<String> {
         })
 }
 
+#[cfg(desktop)]
 fn pid_file(state: &AppState) -> PathBuf {
     state.dirs.core_home.join("aura-core.pid")
 }
 
 /// 清理上次异常退出遗留的内核进程（仅当该 PID 确实是 aura-core 时）
+#[cfg(desktop)]
 fn kill_stale(state: &AppState) {
     let Ok(pid) = fs::read_to_string(pid_file(state)) else { return };
     let pid = pid.trim();
@@ -133,26 +166,40 @@ pub fn stop(state: &AppState) {
 }
 
 pub async fn start(state: &AppState) -> Result<CoreStatus, String> {
-    stop(state);
-    set_status(state, |s| {
-        s.starting = true;
-        s.error = None;
-    });
-    let result = spawn_and_wait(state).await;
-    Ok(match result {
-        Ok(version) => set_status(state, |s| {
-            s.running = true;
+    // 移动端还没有虚拟网卡。若在这里 fork 内核，WebView 进程里的 fork 会把界面卡死；
+    // 二进制不存在时则会让「导入订阅」整段失败。设置仍照常保存。
+    #[cfg(not(desktop))]
+    {
+        return Ok(set_status(state, |s| {
+            s.running = false;
             s.starting = false;
-            s.version = Some(version);
-        }),
-        Err(e) => {
-            stop(state);
-            set_status(state, |s| s.error = Some(e.clone()));
-            return Err(e);
-        }
-    })
+            s.error = Some("Android 版尚未接入虚拟网卡，内核先不启动".into());
+        }));
+    }
+    #[cfg(desktop)]
+    {
+        stop(state);
+        set_status(state, |s| {
+            s.starting = true;
+            s.error = None;
+        });
+        let result = spawn_and_wait(state).await;
+        Ok(match result {
+            Ok(version) => set_status(state, |s| {
+                s.running = true;
+                s.starting = false;
+                s.version = Some(version);
+            }),
+            Err(e) => {
+                stop(state);
+                set_status(state, |s| s.error = Some(e.clone()));
+                return Err(e);
+            }
+        })
+    }
 }
 
+#[cfg(desktop)]
 async fn spawn_and_wait(state: &AppState) -> Result<String, String> {
     kill_stale(state);
     // 端口被占用时自动避让并保存
@@ -172,6 +219,10 @@ async fn spawn_and_wait(state: &AppState) -> Result<String, String> {
     let bin = core_binary();
     if !bin.exists() {
         return Err(format!("找不到内核程序：{}", bin.display()));
+    }
+    #[cfg(windows)]
+    if s.tun_enabled && !is_elevated_windows() {
+        return Err("虚拟网卡需要管理员权限。请在设置里点「以管理员重启」，或先关闭虚拟网卡。".into());
     }
     let log = File::create(state.dirs.core_log()).map_err(|e| format!("无法创建日志文件: {e}"))?;
     let mut cmd = Command::new(&bin);
@@ -195,6 +246,8 @@ async fn spawn_and_wait(state: &AppState) -> Result<String, String> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let child = cmd.spawn().map_err(|e| format!("启动内核失败: {e}"))?;
+    #[cfg(windows)]
+    bind_kill_on_parent_exit(&child);
     let _ = fs::write(pid_file(state), child.id().to_string());
     *state.core.lock().unwrap() = Some(child);
 
@@ -290,9 +343,116 @@ fn unsafe_is_root() -> bool {
 
 #[cfg(windows)]
 fn is_elevated_windows() -> bool {
-    // `net session` 只有管理员才能执行成功
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation: TOKEN_ELEVATION = std::mem::zeroed();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut _,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+/// 拼出提权重启用的 PowerShell。路径里的单引号按 PowerShell 规则加倍。
+#[cfg(windows)]
+fn elevated_restart_script(exe: &str, pid: u32) -> String {
+    let quoted = format!("'{}'", exe.replace('\'', "''"));
+    format!(
+        "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; try {{ Start-Process -FilePath {quoted} -Verb RunAs -ErrorAction Stop }} catch {{ Start-Process -FilePath {quoted} }}"
+    )
+}
+
+/// 等当前进程退出后弹出 UAC，以管理员身份重新打开本程序。
+/// 用户如果拒绝授权，会按普通权限再打开一次，避免程序直接消失。
+/// 必须先退出再启动：单实例锁还在时，新进程会被直接转回旧进程。
+#[cfg(windows)]
+pub fn spawn_elevated_restarter() -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("找不到程序路径: {e}"))?;
+    let script = elevated_restart_script(&exe.to_string_lossy(), std::process::id());
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     use std::os::windows::process::CommandExt;
-    Command::new("net").arg("session").creation_flags(0x0800_0000).output().map(|o| o.status.success()).unwrap_or(false)
+    // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    // 界面退出后这个等待进程还要留着，不能跟内核一起被 Job 带走。
+    cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
+    cmd.spawn().map_err(|e| {
+        STARTED.store(false, Ordering::SeqCst);
+        format!("无法请求管理员权限: {e}")
+    })?;
+    Ok(())
+}
+
+/// Windows 没有 Unix 那种“父进程退出后子进程被 init 收养”的行为，`-watch-parent` 不可靠。
+/// 把内核放进带 `KILL_ON_JOB_CLOSE` 的 Job。界面进程退出（包括被强杀）时句柄关闭，内核随之结束。
+#[cfg(windows)]
+fn parent_job() -> isize {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JobObjectExtendedLimitInformation,
+    };
+
+    // HANDLE 是裸指针，不能放进 static。句柄在进程退出前一直保留，不 Close。
+    static JOB: OnceLock<isize> = OnceLock::new();
+    *JOB.get_or_init(|| unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            log::warn!("创建 Job Object 失败: {}", GetLastError());
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of_val(&info) as u32,
+        );
+        if ok == 0 {
+            log::warn!("设置 Job Object 失败: {}", GetLastError());
+            CloseHandle(job);
+            return 0;
+        }
+        job as isize
+    })
+}
+
+#[cfg(windows)]
+fn bind_kill_on_parent_exit(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
+    use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+    let job = parent_job();
+    if job == 0 {
+        return;
+    }
+    let ok = unsafe { AssignProcessToJobObject(job as HANDLE, child.as_raw_handle()) };
+    if ok == 0 {
+        log::warn!("无法把内核加入 Job Object: {}", unsafe { GetLastError() });
+    }
 }
 
 /// 为内核授予 TUN 所需权限（macOS/Linux：设置 setuid root）。
@@ -328,6 +488,11 @@ pub fn grant_tun_permission() -> Result<(), String> {
         let _ = path;
         Err("Windows 上请以管理员身份运行 AuraClash 以使用 TUN".into())
     }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (bin, path);
+        Err("Android 版使用系统虚拟网卡，不在这里授权内核".into())
+    }
 }
 
 #[cfg(test)]
@@ -338,5 +503,52 @@ mod tests {
     fn extracts_error() {
         let log = "time=1 level=info msg=\"ok\"\ntime=2 level=fatal msg=\"Parse config error: rules[3] error\"\n";
         assert_eq!(last_error_line(log).as_deref(), Some("Parse config error: rules[3] error"));
+    }
+
+    #[test]
+    fn sidecar_name_uses_target_triple() {
+        let name = core_binary_name();
+        assert!(name.starts_with("aura-core-"));
+        assert!(name.contains(env!("TAURI_ENV_TARGET_TRIPLE")));
+        if cfg!(windows) {
+            assert!(name.ends_with(".exe"));
+        } else {
+            assert!(!name.ends_with(".exe"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn elevated_restart_script_quotes_path() {
+        let script = elevated_restart_script(r"D:\Program Files\Aura's\auraclash.exe", 42);
+        assert!(script.contains("Wait-Process -Id 42"));
+        assert!(script.contains(r"'D:\Program Files\Aura''s\auraclash.exe'"));
+        assert!(script.contains("-Verb RunAs"));
+        assert!(script.contains("catch { Start-Process -FilePath"));
+    }
+
+    /// 新建子进程必须进入可随界面退出的 Job，否则 Windows 上杀界面会留下内核。
+    #[cfg(windows)]
+    #[test]
+    fn windows_child_is_in_kill_on_close_job() {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+
+        let job = parent_job();
+        assert_ne!(job, 0, "创建 Job Object 失败");
+        let mut child = Command::new("cmd.exe")
+            .args(["/c", "ping -n 15 127.0.0.1 > nul"])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .expect("启动测试进程");
+        bind_kill_on_parent_exit(&child);
+        let mut in_job = 0i32;
+        let ok = unsafe { IsProcessInJob(child.as_raw_handle(), job as HANDLE, &mut in_job) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_ne!(ok, 0, "IsProcessInJob 调用失败");
+        assert_eq!(in_job, 1, "子进程没有进入 Job Object");
     }
 }

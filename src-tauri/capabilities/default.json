@@ -14,7 +14,6 @@
     "core:window:allow-hide",
     "dialog:default",
     "opener:default",
-    "updater:default",
     "process:allow-restart",
     "deep-link:default"
   ]

@@ -84,6 +84,7 @@ export async function createTauriBackend(): Promise<Backend> {
     patchSettings: (patch) => invoke('patch_settings', { patch }),
     coreStatus: () => invoke('get_core_status'),
     restartCore: () => invoke('restart_core'),
+    stopCore: () => invoke('stop_core'),
     coreLog: () => invoke('get_core_log'),
     listProfiles: () => invoke('list_profiles'),
     importProfile: (url, name, allowInsecure) => invoke('import_profile', { url, name, allowInsecure }),
@@ -122,6 +123,7 @@ export async function createTauriBackend(): Promise<Backend> {
     addUserRule: (rule) => invoke('add_user_rule', { rule }),
     setUserRules: (rules) => invoke('set_user_rules', { rules }),
     grantTunPermission: () => invoke('grant_tun_permission'),
+    restartAsAdmin: () => invoke('restart_as_admin'),
     openDataDir: () => invoke('open_data_dir'),
     onEvent: (name, cb) => {
       let un: (() => void) | null = null;
@@ -137,6 +139,8 @@ export async function createTauriBackend(): Promise<Backend> {
     },
 
     getProxies: async () => (await ctl<{ proxies: Record<string, never> }>('/proxies')).proxies,
+    profileProxies: () => invoke('profile_proxies'),
+    profileDelay: (name, timeoutMs) => invoke('profile_delay', { name, timeoutMs }),
     // 由 Rust 切换：负责自动断开旧连接并刷新托盘菜单
     selectProxy: (group, name) => invoke('select_proxy', { group, node: name }),
     testDelay: async (name, url, timeout = 5000) => {
@@ -171,7 +175,7 @@ export async function createTauriBackend(): Promise<Backend> {
 
     simulate: (target, opts = {}) => aura('/aura/simulate', { target, ...opts }),
     probe: (proxies, services) => aura('/aura/probe', { proxies, services, timeoutMs: 6000 }),
-    ipInfo: (proxy) => aura('/aura/ipinfo', { proxy }),
+    ipInfo: (proxy, ip) => aura('/aura/ipinfo', { proxy, ...(ip ? { ip } : {}) }),
     nat: (proxy) => aura('/aura/nat', { proxy }),
     siteTest: (urls, timeoutMs) => aura('/aura/sitetest', { urls, timeoutMs }),
   };

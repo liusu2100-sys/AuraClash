@@ -35,6 +35,7 @@ export interface Backend {
   patchSettings(patch: Partial<Settings>): Promise<Settings>;
   coreStatus(): Promise<CoreStatus>;
   restartCore(): Promise<CoreStatus>;
+  stopCore(): Promise<CoreStatus>;
   coreLog(): Promise<string>;
   listProfiles(): Promise<Profile[]>;
   importProfile(url: string, name?: string, allowInsecure?: boolean): Promise<Profile>;
@@ -73,14 +74,20 @@ export interface Backend {
   addUserRule(rule: string): Promise<Settings>;
   setUserRules(rules: string[]): Promise<Settings>;
   grantTunPermission(): Promise<boolean>;
+  /** Windows：请求管理员权限并重启。其他系统会拒绝。 */
+  restartAsAdmin(): Promise<void>;
   openDataDir(): Promise<void>;
   onEvent<T>(
-    name: 'settings-changed' | 'core-status' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored',
+    name: 'settings-changed' | 'core-status' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart',
     cb: (payload: T) => void,
   ): Unsubscribe;
 
   // —— mihomo 控制器 ——
   getProxies(): Promise<Record<string, ProxyItem>>;
+  /** 内核未启动时，从当前订阅配置读出节点和策略组 */
+  profileProxies(): Promise<Record<string, ProxyItem>>;
+  /** 内核未启动时，测量到节点服务器的连接耗时。连不上返回 0。 */
+  profileDelay(name: string, timeoutMs?: number): Promise<number>;
   selectProxy(group: string, name: string): Promise<void>;
   testDelay(name: string, url: string, timeout?: number): Promise<number>;
   testGroup(group: string, url: string, timeout?: number): Promise<Record<string, number>>;
@@ -101,7 +108,7 @@ export interface Backend {
   // —— AuraCore 扩展 ——
   simulate(target: string, opts?: { network?: string; process?: string; resolve?: boolean }): Promise<SimulateResult>;
   probe(proxies: string[], services?: string[]): Promise<Record<string, ProbeResult[]>>;
-  ipInfo(proxy: string): Promise<IPInfo>;
+  ipInfo(proxy: string, ip?: string): Promise<IPInfo>;
   nat(proxy: string): Promise<NATResult>;
   siteTest(urls: string[], timeoutMs?: number): Promise<SiteTestResult[]>;
 }

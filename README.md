@@ -85,7 +85,7 @@ scripts/         内核构建、截图脚本
 
 - [ ] Android：VpnService + AuraCore（c-shared/JNI）、分应用代理、快捷设置磁贴
 - [ ] 桌面服务模式（免每次授权的 TUN），替代当前的 setuid 授权方式
-- [ ] Windows 下内核的父进程监测（目前依赖启动时清理残留进程）
+- [x] Windows 下内核的父进程监测（Job 随界面退出，并以进程句柄等待父进程）
 - [ ] 界面多语言（目前仅简体中文）
 - [ ] 可视化链式代理画布、WebDAV 备份、自动更新
 
