@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { ArrowDown, ArrowUp, ChevronRight, Link2, Pin, Radar, RefreshCw, Zap } from 'lucide-react';
 import { useApp } from '../store/app';
+import { CorePower } from '../components/layout/Shell';
 import { Badge, Button, Card, CardHeader, cn, Empty, LatencyPill, Progress, Segmented, Tooltip } from '../components/ui';
 import { ChainPath, Flag, NodeName, Sparkline, TrafficChart, UnlockBadges } from '../components/common';
 import { daysUntil, isBuiltinOutbound, formatBytes, formatRelative, formatSpeed, latestDelay, splitBytes } from '../lib/format';
@@ -14,6 +15,8 @@ import { PanelNotices } from '../components/panel';
 
 function ExitCard() {
   const proxies = useApp((s) => s.proxies);
+  const profiles = useApp((s) => s.profiles);
+  const running = useApp((s) => s.status.running);
   const probes = useApp((s) => s.probes);
   const testing = useApp((s) => s.testing);
   const probing = useApp((s) => s.probing);
@@ -25,9 +28,15 @@ function ExitCard() {
   const dialer = leaf ? dialerChain(proxies, leaf) : [];
 
   if (!group || !node) {
+    const waiting = profiles.length > 0 && Object.keys(proxies).length === 0;
     return (
       <Card className="col-span-12 lg:col-span-5">
-        <Empty icon={<Radar className="size-5" />} title="暂无出口" desc="导入订阅后，这里会显示当前流量走的节点与解锁情况" action={<Button size="sm" variant="primary" onClick={() => go('profiles')}>导入订阅</Button>} />
+        <Empty
+          icon={<Radar className="size-5" />}
+          title={waiting ? '正在读取节点' : '暂无出口'}
+          desc={waiting ? '订阅已导入，节点列表马上显示' : '导入订阅后，这里会显示当前流量走的节点与解锁情况'}
+          action={waiting ? undefined : <Button size="sm" variant="primary" onClick={() => go('profiles')}>导入订阅</Button>}
+        />
       </Card>
     );
   }
@@ -36,7 +45,7 @@ function ExitCard() {
     <Card className="col-span-12 flex flex-col lg:col-span-5">
       <CardHeader
         title="当前出口"
-        desc={<span className="flex items-center gap-1">经「{group.name}」<ChevronRight className="size-3" />{chain.length - 1} 层解析</span>}
+        desc={<span className="inline-flex flex-wrap items-center gap-1">经「{group.name}」<ChevronRight className="size-3 shrink-0" />{Math.max(chain.length - 1, 0)} 层解析</span>}
         actions={
           <>
             <Button size="sm" variant="ghost" icon={<Zap className="size-3.5" />} loading={testing.has(leaf)} onClick={() => void testNodes([leaf])}>
@@ -78,7 +87,7 @@ function ExitCard() {
           <ExitIp group={group.name} />
           <div className="flex items-start gap-2 text-xs">
             <span className="w-10 shrink-0 text-subtle">解锁</span>
-            {probes[leaf] ? <UnlockBadges results={probes[leaf].results} /> : <span className="text-subtle">尚未检测，点击右上角「检测解锁」</span>}
+            {probes[leaf] ? <UnlockBadges results={probes[leaf].results} /> : <span className="text-subtle">{running ? '尚未检测，点击右上角「检测解锁」' : '内核未启动，暂时无法检测解锁'}</span>}
           </div>
         </div>
       </div>
@@ -124,7 +133,7 @@ function ExitIp({ group }: { group: string }) {
           {(info.isDatacenter || info.type === 'hosting') && <Badge tone="warn">机房</Badge>}
         </span>
       ) : (
-        <span className="text-subtle">{loading ? '查询中…' : '暂无'}</span>
+        <span className="text-subtle">{loading ? '查询中…' : running ? '暂无' : '内核未启动'}</span>
       )}
       <button aria-label="刷新出口 IP" onClick={() => void load(true)} className="ml-auto rounded p-0.5 text-subtle hover:text-fg">
         <RefreshCw className={cn('size-3', loading && 'spin')} />
@@ -162,6 +171,7 @@ function TrafficCard() {
   const totals = useApp((s) => s.totals);
   const conns = useApp((s) => s.conns);
   const memory = useApp((s) => s.memory);
+  const running = useApp((s) => s.status.running);
   const down = traffic.down[traffic.down.length - 1];
   const up = traffic.up[traffic.up.length - 1];
   const peak = Math.max(...traffic.down);
@@ -194,7 +204,7 @@ function TrafficCard() {
         <div className="ml-auto grid grid-cols-3 gap-5 pb-1 text-xs max-sm:ml-0 max-sm:w-full">
           <Stat label="本次下载" value={formatBytes(totals.down)} />
           <Stat label="连接" value={`${conns.length}`} hint={`TCP ${tcp} · UDP ${conns.length - tcp}`} />
-          <Stat label="内核内存" value={memory ? `${(memory / 1048576).toFixed(1)} MB` : '—'} />
+          <Stat label="内核内存" value={memory ? `${(memory / 1048576).toFixed(1)} MB` : running ? '—' : '未启动'} />
         </div>
       </div>
       <div className="relative mt-2 min-h-[132px] flex-1">
@@ -413,10 +423,26 @@ function GroupQuickList() {
 }
 
 
+function StartBar() {
+  const status = useApp((s) => s.status);
+  const running = status.running;
+  const hint = status.starting ? '正在启动内核' : running ? '流量可以经过内核转发' : status.error || '点启动后，系统代理或虚拟网卡才会生效';
+  return (
+    <Card className="col-span-12 flex items-center justify-between gap-3 px-4 py-3">
+      <div className="min-w-0">
+        <div className="text-[14px] font-semibold">{running ? '内核运行中' : status.starting ? '正在启动' : '内核已停止'}</div>
+        <div className="mt-0.5 truncate text-xs text-subtle">{hint}</div>
+      </div>
+      <CorePower />
+    </Card>
+  );
+}
+
 export function Dashboard() {
   return (
     <div className="grid grid-cols-12 gap-4">
       <PanelNotices className="col-span-12" />
+      <StartBar />
       <ExitCard />
       <TrafficCard />
       <ProcessCard />

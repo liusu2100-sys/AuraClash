@@ -3,6 +3,10 @@
 pub mod aurasub;
 pub mod commands;
 pub mod config;
+#[cfg(desktop)]
+pub mod hotkeys;
+#[cfg(not(desktop))]
+#[path = "hotkeys_mobile.rs"]
 pub mod hotkeys;
 pub mod window;
 pub mod extend;
@@ -13,6 +17,10 @@ pub mod settings;
 pub mod state;
 pub mod sysproxy;
 pub mod system;
+#[cfg(desktop)]
+pub mod tray;
+#[cfg(not(desktop))]
+#[path = "tray_mobile.rs"]
 pub mod tray;
 
 use state::{AppState, Dirs};
@@ -20,6 +28,7 @@ use std::time::Duration;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 /// 处理 clash://install-config?url=...&name=... 深链接：交给界面确认后导入
+#[cfg(desktop)]
 fn handle_deep_links(app: &tauri::AppHandle, urls: Vec<String>) {
     for raw in urls {
         let Ok(u) = url::Url::parse(&raw) else { continue };
@@ -64,6 +73,7 @@ fn spawn_auto_update(app: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg_attr(not(desktop), allow(unused_mut))]
     let mut builder = tauri::Builder::default();
 
     #[cfg(desktop)]
@@ -87,7 +97,14 @@ pub fn run() {
             let root = app.path().app_data_dir()?;
             let dirs = Dirs::new(root)?;
             app.manage(AppState::load(dirs));
+            #[cfg(not(desktop))]
+            {
+                let state = app.state::<AppState>();
+                state.status.lock().unwrap().error = Some("Android 版尚未接入虚拟网卡，内核先不启动".into());
+            }
+            #[cfg(desktop)]
             app.manage(hotkeys::Bindings::default());
+            #[cfg(desktop)]
             tray::create(app.handle())?;
             #[cfg(desktop)]
             {
@@ -104,8 +121,11 @@ pub fn run() {
                     handle_deep_links(app.handle(), urls.iter().map(|u| u.to_string()).collect());
                 }
             }
-            system::spawn_pac_server(app.handle().clone());
-            sysproxy::spawn_guard(app.handle().clone());
+            #[cfg(desktop)]
+            {
+                system::spawn_pac_server(app.handle().clone());
+                sysproxy::spawn_guard(app.handle().clone());
+            }
 
             let state = app.state::<AppState>();
             let silent = state.settings().silent_start || std::env::args().any(|a| a == "--silent");
@@ -113,13 +133,16 @@ pub fn run() {
                 window::hide(app.handle());
             }
 
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = commands::restart_core_inner(&handle).await {
-                    log::error!("内核启动失败: {e}");
-                    let _ = handle.emit("core-error", e);
-                }
-            });
+            #[cfg(desktop)]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = commands::restart_core_inner(&handle).await {
+                        log::error!("内核启动失败: {e}");
+                        let _ = handle.emit("core-error", e);
+                    }
+                });
+            }
             spawn_auto_update(app.handle().clone());
             panel::spawn_reporter(app.handle().clone());
             Ok(())
@@ -146,6 +169,7 @@ pub fn run() {
             commands::patch_settings,
             commands::get_core_status,
             commands::restart_core,
+            commands::stop_core,
             commands::get_core_log,
             commands::list_profiles,
             commands::import_profile,
@@ -161,6 +185,8 @@ pub fn run() {
             commands::save_extend,
             commands::get_notices,
             commands::get_runtime_config,
+            commands::profile_proxies,
+            commands::profile_delay,
             commands::aurasub_get,
             commands::aurasub_save,
             commands::aurasub_preview,
@@ -170,6 +196,7 @@ pub fn run() {
             commands::add_user_rule,
             commands::set_user_rules,
             commands::grant_tun_permission,
+            commands::restart_as_admin,
             commands::select_proxy,
             commands::refresh_tray,
             commands::set_relay_chain,

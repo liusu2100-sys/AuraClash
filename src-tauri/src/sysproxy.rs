@@ -1,11 +1,20 @@
 //! 系统代理开关（Windows 注册表 / macOS networksetup / Linux gsettings）。
 
 use crate::state::AppState;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use sysproxy::Sysproxy;
 
 fn set(enable: bool, port: u16, bypass: &str) -> Result<(), String> {
-    let sp = Sysproxy { enable, host: "127.0.0.1".into(), port, bypass: bypass.into() };
-    sp.set_system_proxy().map_err(|e| format!("设置系统代理失败: {e}"))
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (enable, port, bypass);
+        return Err("Android 不使用系统代理".into());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let sp = Sysproxy { enable, host: "127.0.0.1".into(), port, bypass: bypass.into() };
+        sp.set_system_proxy().map_err(|e| format!("设置系统代理失败: {e}"))
+    }
 }
 
 /// 根据设置同步系统代理状态（普通代理或 PAC 自动代理）
@@ -57,7 +66,15 @@ pub fn spawn_guard(app: tauri::AppHandle) {
 }
 
 fn points_to_us(port: u16) -> bool {
-    Sysproxy::get_system_proxy().map(|p| p.enable && p.port == port && (p.host == "127.0.0.1" || p.host == "localhost")).unwrap_or(false)
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = port;
+        false
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        Sysproxy::get_system_proxy().map(|p| p.enable && p.port == port && (p.host == "127.0.0.1" || p.host == "localhost")).unwrap_or(false)
+    }
 }
 
 /// 退出时清理本程序设置的系统代理

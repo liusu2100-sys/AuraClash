@@ -375,6 +375,197 @@ pub fn dns_override(d: &DnsOverride, ipv6: bool) -> Value {
     Value::Mapping(m)
 }
 
+/// 把订阅里的 Clash 类型名换成 mihomo `/proxies` 使用的类型名。
+pub fn clash_type_to_api(t: &str) -> String {
+    match t.to_ascii_lowercase().as_str() {
+        "select" | "selector" => "Selector",
+        "url-test" | "urltest" => "URLTest",
+        "fallback" => "Fallback",
+        "load-balance" | "loadbalance" => "LoadBalance",
+        "relay" => "Relay",
+        "ss" | "shadowsocks" => "Shadowsocks",
+        "ssr" | "shadowsocksr" => "ShadowsocksR",
+        "vmess" => "Vmess",
+        "vless" => "Vless",
+        "trojan" => "Trojan",
+        "hysteria" | "hy" => "Hysteria",
+        "hysteria2" | "hy2" => "Hysteria2",
+        "tuic" => "Tuic",
+        "wireguard" | "wg" => "WireGuard",
+        "socks" | "socks5" => "Socks5",
+        "http" | "https" => "Http",
+        "anytls" => "AnyTLS",
+        "ssh" => "Ssh",
+        "snell" => "Snell",
+        "mieru" => "Mieru",
+        "direct" => "Direct",
+        "reject" => "Reject",
+        "reject-drop" | "rejectdrop" => "RejectDrop",
+        "pass" => "Pass",
+        "compatible" => "Compatible",
+        "dns" => "Dns",
+        _ => return t.to_string(),
+    }
+    .to_string()
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ProxyView {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub history: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(rename = "dialer-proxy", skip_serializing_if = "Option::is_none")]
+    pub dialer_proxy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp: Option<bool>,
+}
+
+fn yaml_str<'a>(m: &'a Mapping, key: &str) -> Option<&'a str> {
+    m.get(key).and_then(|v| v.as_str())
+}
+
+fn yaml_strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(|v| v.as_sequence()).map(|s| s.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+fn proxy_view_of(name: &str, kind: &str) -> ProxyView {
+    ProxyView {
+        name: name.to_string(),
+        kind: kind.to_string(),
+        history: vec![],
+        now: None,
+        all: None,
+        hidden: None,
+        icon: None,
+        dialer_proxy: None,
+        udp: None,
+    }
+}
+
+/// 把代理集合里的节点并进配置，并写回引用了该集合的策略组。
+pub fn attach_provider_nodes(cfg: &mut Mapping, named: &[(String, Vec<Value>)]) {
+    if named.is_empty() {
+        return;
+    }
+    let mut nodes = cfg.get("proxies").and_then(|v| v.as_sequence()).cloned().unwrap_or_default();
+    let mut by_provider: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for (provider, list) in named {
+        let mut names = vec![];
+        for node in list {
+            if let Some(name) = node.as_mapping().and_then(|m| yaml_str(m, "name")) {
+                names.push(name.to_string());
+                nodes.push(node.clone());
+            }
+        }
+        by_provider.insert(provider.clone(), names);
+    }
+    cfg.insert("proxies".into(), Value::Sequence(nodes));
+    let Some(Value::Sequence(groups)) = cfg.get_mut("proxy-groups") else { return };
+    for group in groups.iter_mut() {
+        let Some(m) = group.as_mapping_mut() else { continue };
+        let uses = yaml_strings(m.get("use"));
+        if uses.is_empty() {
+            continue;
+        }
+        let mut members = yaml_strings(m.get("proxies"));
+        for provider in uses {
+            for name in by_provider.get(&provider).into_iter().flatten() {
+                if !members.iter().any(|existing| existing == name) {
+                    members.push(name.clone());
+                }
+            }
+        }
+        m.insert("proxies".into(), Value::Sequence(members.into_iter().map(Value::String).collect()));
+    }
+}
+
+fn yaml_port(v: &Value) -> Option<u16> {
+    let n = v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))?;
+    u16::try_from(n).ok().filter(|p| *p > 0)
+}
+
+/// 从订阅配置中取出某个节点的服务器和端口，供内核未启动时做直连测速。
+pub fn node_endpoint(cfg: &Mapping, name: &str) -> Option<(String, u16)> {
+    let list = cfg.get("proxies")?.as_sequence()?;
+    for item in list {
+        let m = item.as_mapping()?;
+        if yaml_str(m, "name") != Some(name) {
+            continue;
+        }
+        let server = yaml_str(m, "server")?.trim();
+        let port = m.get("port").and_then(yaml_port)?;
+        if server.is_empty() {
+            return None;
+        }
+        return Some((server.to_string(), port));
+    }
+    None
+}
+
+/// 内核没启动时，用配置文件里的节点和策略组拼出与 `/proxies` 相同的结构，供界面直接展示。
+pub fn proxy_view(cfg: &Mapping) -> std::collections::BTreeMap<String, ProxyView> {
+    let mut out = std::collections::BTreeMap::new();
+    out.insert("DIRECT".into(), proxy_view_of("DIRECT", "Direct"));
+    out.insert("REJECT".into(), proxy_view_of("REJECT", "Reject"));
+
+    let proxies = cfg.get("proxies").and_then(|v| v.as_sequence()).cloned().unwrap_or_default();
+    for item in &proxies {
+        let Some(m) = item.as_mapping() else { continue };
+        let Some(name) = yaml_str(m, "name") else { continue };
+        let mut view = proxy_view_of(name, &clash_type_to_api(yaml_str(m, "type").unwrap_or("Compatible")));
+        view.udp = m.get("udp").and_then(|v| v.as_bool());
+        view.dialer_proxy = yaml_str(m, "dialer-proxy").map(str::to_string);
+        out.insert(name.to_string(), view);
+    }
+
+    let groups = cfg.get("proxy-groups").and_then(|v| v.as_sequence()).cloned().unwrap_or_default();
+    let mut group_names = vec![];
+    for item in &groups {
+        let Some(m) = item.as_mapping() else { continue };
+        let Some(name) = yaml_str(m, "name") else { continue };
+        let mut members = yaml_strings(m.get("proxies"));
+        if members.is_empty() {
+            members.push("DIRECT".into());
+        }
+        for member in &members {
+            out.entry(member.clone()).or_insert_with(|| proxy_view_of(member, "Compatible"));
+        }
+        let mut view = proxy_view_of(name, &clash_type_to_api(yaml_str(m, "type").unwrap_or("select")));
+        view.now = members.first().cloned();
+        view.all = Some(members);
+        view.hidden = m.get("hidden").and_then(|v| v.as_bool()).filter(|h| *h);
+        view.icon = yaml_str(m, "icon").map(str::to_string);
+        group_names.push(name.to_string());
+        out.insert(name.to_string(), view);
+    }
+
+    if group_names.is_empty() {
+        let names: Vec<String> = proxies.iter().filter_map(|p| p.as_mapping().and_then(|m| yaml_str(m, "name").map(str::to_string))).collect();
+        if !names.is_empty() {
+            let mut view = proxy_view_of("节点", "Selector");
+            view.now = names.first().cloned();
+            view.all = Some(names);
+            group_names.push("节点".into());
+            out.insert("节点".into(), view);
+        }
+    }
+
+    let mut global = proxy_view_of("GLOBAL", "Selector");
+    global.now = group_names.first().cloned().or_else(|| Some("DIRECT".into()));
+    global.all = Some(if group_names.is_empty() { vec!["DIRECT".into()] } else { group_names });
+    out.insert("GLOBAL".into(), global);
+    out
+}
+
 /// 校验用户规则的基本格式：类型,内容,策略[,参数]
 pub fn validate_rule(rule: &str) -> Result<String, String> {
     let rule = rule.trim();
@@ -426,6 +617,55 @@ mod tests {
         let out = build_runtime(Some((PROFILE, "测试")), &s).unwrap();
         assert_eq!(out.config.get("dns").unwrap().get("enable").unwrap().as_bool(), Some(true));
         assert_eq!(out.config.get("tun").unwrap().get("enable").unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn proxy_view_lists_nodes_without_core() {
+        let yaml = r#"
+proxies:
+  - {name: 香港 01, type: ss, server: a.example, port: 1, udp: true, dialer-proxy: DIRECT}
+  - {name: 日本 01, type: vmess, server: b.example, port: 2}
+proxy-groups:
+  - {name: 🚀 节点选择, type: select, proxies: [香港 01, 日本 01, DIRECT], icon: https://example/a.png}
+  - {name: ♻️ 自动选择, type: url-test, proxies: [香港 01, 日本 01], hidden: true}
+"#;
+        let Value::Mapping(cfg) = serde_yaml::from_str(yaml).unwrap() else { panic!("yaml") };
+        let view = proxy_view(&cfg);
+        assert_eq!(view["香港 01"].kind, "Shadowsocks");
+        assert_eq!(view["香港 01"].udp, Some(true));
+        assert_eq!(view["香港 01"].dialer_proxy.as_deref(), Some("DIRECT"));
+        assert_eq!(view["日本 01"].kind, "Vmess");
+        assert_eq!(view["🚀 节点选择"].kind, "Selector");
+        assert_eq!(view["🚀 节点选择"].now.as_deref(), Some("香港 01"));
+        assert_eq!(view["🚀 节点选择"].all.as_ref().map(|a| a.len()), Some(3));
+        assert_eq!(view["🚀 节点选择"].icon.as_deref(), Some("https://example/a.png"));
+        assert_eq!(view["♻️ 自动选择"].kind, "URLTest");
+        assert_eq!(view["♻️ 自动选择"].hidden, Some(true));
+        assert_eq!(view["DIRECT"].kind, "Direct");
+        assert_eq!(view["GLOBAL"].all.as_ref().unwrap(), &vec!["🚀 节点选择".to_string(), "♻️ 自动选择".to_string()]);
+    }
+
+    #[test]
+    fn node_endpoint_reads_server_port() {
+        let yaml = "proxies:\n  - {name: 香港 01, type: ss, server: hk.example, port: 443}\n  - {name: 坏的, type: ss, server: x, port: 0}\n";
+        let Value::Mapping(cfg) = serde_yaml::from_str(yaml).unwrap() else { panic!("yaml") };
+        assert_eq!(node_endpoint(&cfg, "香港 01"), Some(("hk.example".into(), 443)));
+        assert_eq!(node_endpoint(&cfg, "坏的"), None);
+        assert_eq!(node_endpoint(&cfg, "不存在"), None);
+    }
+
+    #[test]
+    fn provider_nodes_join_the_group() {
+        let yaml = "proxy-groups:\n  - {name: Proxy, type: select, use: [airport], proxies: [DIRECT]}\n";
+        let mut cfg = match serde_yaml::from_str::<Value>(yaml).unwrap() {
+            Value::Mapping(m) => m,
+            _ => panic!("yaml"),
+        };
+        let node = serde_yaml::from_str::<Value>("{name: 香港 01, type: ss}").unwrap();
+        attach_provider_nodes(&mut cfg, &[("airport".into(), vec![node])]);
+        let view = proxy_view(&cfg);
+        assert_eq!(view["香港 01"].kind, "Shadowsocks");
+        assert!(view["Proxy"].all.as_ref().unwrap().iter().any(|n| n == "香港 01"));
     }
 
     #[test]

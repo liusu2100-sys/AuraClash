@@ -75,6 +75,22 @@ pub async fn apply_patch(app: &AppHandle, patch: serde_json::Value) -> R<Setting
     }
     state.save_settings(new.clone())?;
 
+    // 未提权时不要让内核带着 TUN 启动失败。先记下开关，退出后再以管理员身份打开。
+    #[cfg(windows)]
+    if new.tun_enabled && !old.tun_enabled && !core::tun_permission() {
+        if let Err(e) = core::spawn_elevated_restarter() {
+            state.save_settings(old)?;
+            return Err(e);
+        }
+        let _ = app.emit("admin-restart", "虚拟网卡需要管理员权限，正在请求系统授权并重启");
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            app.exit(0);
+        });
+        return Ok(new);
+    }
+
     let needs_restart = new.controller_port != old.controller_port || new.aura_port != old.aura_port || new.secret != old.secret;
     let needs_reload = new.mixed_port != old.mixed_port
         || new.allow_lan != old.allow_lan
@@ -158,6 +174,19 @@ pub fn get_core_status(state: State<'_, AppState>) -> CoreStatus {
 }
 
 pub async fn restart_core_inner(app: &AppHandle) -> R<CoreStatus> {
+    #[cfg(not(desktop))]
+    {
+        let state = app.state::<AppState>();
+        let mut st = state.status.lock().unwrap();
+        st.running = false;
+        st.error = Some("Android 版尚未接入虚拟网卡，内核先不启动".into());
+        let out = st.clone();
+        drop(st);
+        emit_status(app);
+        return Ok(out);
+    }
+    #[cfg(desktop)]
+    {
     let state = app.state::<AppState>();
     let _guard = state.op_lock.lock().await;
     let r = core::start(&state).await;
@@ -168,11 +197,32 @@ pub async fn restart_core_inner(app: &AppHandle) -> R<CoreStatus> {
     emit_settings(app);
     tray::refresh(app);
     r
+    }
 }
 
 #[tauri::command]
 pub async fn restart_core(app: AppHandle) -> R<CoreStatus> {
     restart_core_inner(&app).await
+}
+
+#[tauri::command]
+pub async fn stop_core(app: AppHandle) -> R<CoreStatus> {
+    let state = app.state::<AppState>();
+    core::stop(&state);
+    #[cfg(desktop)]
+    {
+        crate::sysproxy::clear_if_owned(&state);
+        crate::tray::refresh(&app);
+    }
+    let out = {
+        let mut st = state.status.lock().unwrap();
+        st.running = false;
+        st.starting = false;
+        st.error = None;
+        st.clone()
+    };
+    emit_status(&app);
+    Ok(out)
 }
 
 #[tauri::command]
@@ -449,6 +499,107 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> R<String> {
     serde_yaml::to_string(&serde_yaml::Value::Mapping(out.config)).map_err(|e| e.to_string())
 }
 
+fn provider_node_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<serde_yaml::Value>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Vec<serde_yaml::Value>>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn nodes_from_provider_body(body: &str) -> Vec<serde_yaml::Value> {
+    crate::aurasub::parse_subscription(body).unwrap_or_default().into_iter().map(serde_yaml::Value::Mapping).collect()
+}
+
+async fn load_provider_nodes(url: &str, proxy_port: Option<u16>, user_agent: &str) -> Vec<serde_yaml::Value> {
+    if let Some(hit) = provider_node_cache().lock().unwrap().get(url).cloned() {
+        return hit;
+    }
+    let opts = profiles::FetchOptions { user_agent: user_agent.to_string(), ..Default::default() };
+    let nodes = match profiles::fetch_opts(url, proxy_port, &opts).await {
+        Ok(fetched) => nodes_from_provider_body(&fetched.body),
+        Err(_) => Vec::new(),
+    };
+    provider_node_cache().lock().unwrap().insert(url.to_string(), nodes.clone());
+    nodes
+}
+
+async fn expand_proxy_providers(cfg: &mut serde_yaml::Mapping, proxy_port: Option<u16>, user_agent: &str) {
+    let Some(providers) = cfg.get("proxy-providers").and_then(|v| v.as_mapping()).cloned() else { return };
+    // 配置里已经有节点时不再现场下载集合，避免打开界面干等网络。
+    let inline = cfg.get("proxies").and_then(|v| v.as_sequence()).is_some_and(|s| !s.is_empty());
+    let mut named = vec![];
+    for (name, spec) in providers {
+        let Some(name) = name.as_str() else { continue };
+        let Some(spec) = spec.as_mapping() else { continue };
+        if spec.get("type").and_then(|v| v.as_str()) != Some("http") {
+            continue;
+        }
+        let Some(url) = spec.get("url").and_then(|v| v.as_str()) else { continue };
+        let nodes = if inline {
+            provider_node_cache().lock().unwrap().get(url).cloned().unwrap_or_default()
+        } else {
+            load_provider_nodes(url, proxy_port, user_agent).await
+        };
+        if !nodes.is_empty() {
+            named.push((name.to_string(), nodes));
+        }
+    }
+    crate::config::attach_provider_nodes(cfg, &named);
+}
+
+async fn active_profile_config(state: &AppState) -> serde_yaml::Mapping {
+    let mut cfg = match core::build(state, None) {
+        Ok(out) => out.config,
+        Err(_) => {
+            let text = state
+                .settings()
+                .active_profile
+                .as_ref()
+                .and_then(|id| fs::read_to_string(state.dirs.profile_file(id)).ok())
+                .unwrap_or_default();
+            match serde_yaml::from_str::<serde_yaml::Value>(&text) {
+                Ok(serde_yaml::Value::Mapping(m)) => m,
+                _ => serde_yaml::Mapping::new(),
+            }
+        }
+    };
+    let ua = state.settings().sub_user_agent;
+    expand_proxy_providers(&mut cfg, proxy_port(state), &ua).await;
+    cfg
+}
+
+/// 连上节点地址即返回耗时。连不上返回 0。这是内核未启动时的测速，不经过代理协议。
+fn tcp_connect_delay(server: &str, port: u16, timeout: std::time::Duration) -> u32 {
+    use std::net::ToSocketAddrs;
+    let start = std::time::Instant::now();
+    let Ok(addrs) = (server, port).to_socket_addrs() else { return 0 };
+    for addr in addrs.take(4) {
+        if start.elapsed() >= timeout {
+            break;
+        }
+        let remain = timeout.saturating_sub(start.elapsed());
+        if std::net::TcpStream::connect_timeout(&addr, remain).is_ok() {
+            return start.elapsed().as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+        }
+    }
+    0
+}
+
+/// 内核未运行时，从当前订阅配置直接列出节点和策略组。
+#[tauri::command]
+pub async fn profile_proxies(state: State<'_, AppState>) -> Result<std::collections::BTreeMap<String, crate::config::ProxyView>, String> {
+    let cfg = active_profile_config(&state).await;
+    Ok(crate::config::proxy_view(&cfg))
+}
+
+/// 内核未运行时，测量到节点服务器的 TCP 连接耗时。
+#[tauri::command]
+pub async fn profile_delay(state: State<'_, AppState>, name: String, timeout_ms: Option<u64>) -> Result<u32, String> {
+    let cfg = active_profile_config(&state).await;
+    let Some((server, port)) = crate::config::node_endpoint(&cfg, &name) else { return Ok(0) };
+    let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(5000).clamp(300, 20_000));
+    let ms = tokio::task::spawn_blocking(move || tcp_connect_delay(&server, port, timeout)).await.unwrap_or(0);
+    Ok(ms)
+}
+
 // ===== AuraSub =====
 
 #[tauri::command]
@@ -562,6 +713,29 @@ pub async fn grant_tun_permission(app: AppHandle) -> R<bool> {
         restart_core_inner(&app).await?;
     }
     Ok(ok)
+}
+
+/// Windows：弹出 UAC，退出当前进程后以管理员身份重新打开。
+#[tauri::command]
+pub fn restart_as_admin(app: AppHandle) -> R<()> {
+    #[cfg(windows)]
+    {
+        if core::tun_permission() {
+            return Ok(());
+        }
+        core::spawn_elevated_restarter()?;
+        let _ = app.emit("admin-restart", "正在请求管理员权限，程序即将重启");
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            app.exit(0);
+        });
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("当前系统不用这种方式提权".into())
+    }
 }
 
 #[tauri::command]

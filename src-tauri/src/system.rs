@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use std::process::Command;
 use std::time::Duration;
 
@@ -122,6 +123,11 @@ pub fn set_pac(enable: bool, url: &str) -> Result<(), String> {
             Command::new("gsettings").args(["set", "org.gnome.system.proxy", "mode", "none"]).status().map(|_| ()).map_err(|e| e.to_string())
         }
     }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (enable, url);
+        Err("当前系统不支持系统代理".into())
+    }
 }
 
 // ===== 网卡与环境变量 =====
@@ -229,7 +235,11 @@ pub fn backup_name() -> String {
 }
 
 fn dav_client() -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(30)).build().expect("HTTP 客户端")
+    let b = reqwest::Client::builder().timeout(Duration::from_secs(30));
+    // 与订阅下载同一原因：安卓不能走未初始化的平台证书校验器。
+    #[cfg(target_os = "android")]
+    let b = b.tls_backend_preconfigured(crate::profiles::mozilla_tls_config().expect("TLS 根证书"));
+    b.build().expect("HTTP 客户端")
 }
 
 fn dav_dir(base: &str) -> String {

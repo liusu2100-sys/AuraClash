@@ -7,6 +7,7 @@ import {
   FileStack,
   Gauge,
   Globe,
+  Power,
   ScrollText,
   Search,
   Settings2,
@@ -117,7 +118,7 @@ function StatusPanel() {
         </button>
         <Tooltip content={status.error ? `错误：${status.error}` : `内存 ${(memory / 1048576).toFixed(1)} MB`}>
           <div className="mt-1 flex items-center gap-1.5 text-[11px] text-subtle">
-            <span className={cn('size-1.5 shrink-0 rounded-full', color, state !== 'stopped' && 'pulse-dot')} />
+            <span className={cn('size-1.5 shrink-0 rounded-full', color, state === 'starting' && 'pulse-dot')} />
             <span className="truncate">
               {text}
               {status.version ? ` · ${status.version}` : ''}
@@ -192,16 +193,21 @@ function TopBar() {
   const setPalette = useApp((s) => s.setPalette);
   const page = useApp((s) => s.page);
   const title = NAV.find((n) => n.id === page)?.label;
-  const isMac = useApp((s) => s.info?.platform === 'macos');
+  const platform = useApp((s) => s.info?.platform);
+  const isMac = platform === 'macos';
   return (
-    <header data-tauri-drag-region className="glass relative z-10 flex h-[52px] shrink-0 items-center gap-3 border-b border-line px-4 max-md:px-3">
+    <header
+      data-tauri-drag-region
+      className="glass relative z-10 flex h-[52px] shrink-0 items-center gap-3 border-b border-line px-4 max-md:px-3"
+      style={platform === 'windows' ? { paddingRight: 148 } : undefined}
+    >
       <div className="pointer-events-none flex items-center gap-2 md:hidden">
         <img src="/logo.svg" alt="" className="size-6" />
         <span className="text-[14px] font-semibold">{title}</span>
       </div>
       <button
         onClick={() => setPalette(true)}
-        className="flex h-8 w-full max-w-[340px] items-center gap-2 rounded-lg border border-line bg-surface/70 px-2.5 text-xs text-subtle transition-colors hover:border-line-strong max-md:ml-auto max-md:w-8 max-md:justify-center max-md:px-0"
+        className="flex h-8 min-w-0 max-w-[340px] flex-1 items-center gap-2 rounded-lg border border-line bg-surface/70 px-2.5 text-xs text-subtle transition-colors hover:border-line-strong max-md:ml-auto max-md:w-8 max-md:max-w-8 max-md:flex-none max-md:justify-center max-md:px-0"
       >
         <Search className="size-3.5 shrink-0" />
         <span className="flex-1 truncate text-left max-md:hidden">搜索节点、跳转页面、模拟分流…</span>
@@ -210,11 +216,52 @@ function TopBar() {
           <Kbd>K</Kbd>
         </span>
       </button>
-      <div className="ml-auto flex items-center gap-3 max-md:ml-0">
+      <div className="ml-auto flex shrink-0 items-center gap-2 max-md:ml-0 md:gap-3">
+        <CorePower compact />
         <SpeedReadout />
         {settings && <Segmented size="sm" value={settings.mode} onChange={(m) => void setMode(m)} options={MODES} />}
       </div>
     </header>
+  );
+}
+
+export function CorePower({ compact = false }: { compact?: boolean }) {
+  const status = useApp((s) => s.status);
+  const toggleCore = useApp((s) => s.toggleCore);
+  const running = status.running;
+  const label = status.starting ? '启动中' : running ? '停止' : '启动';
+  if (compact) {
+    return (
+      <button
+        type="button"
+        aria-label={label}
+        disabled={status.starting}
+        onClick={() => void toggleCore()}
+        className={cn(
+          'inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium md:hidden',
+          running ? 'bg-surface-2 text-fg' : 'bg-accent text-accent-fg',
+          status.starting && 'opacity-70',
+        )}
+      >
+        <Power className={cn('size-3.5', status.starting && 'spin')} />
+        {label}
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      disabled={status.starting}
+      onClick={() => void toggleCore()}
+      className={cn(
+        'inline-flex h-10 min-w-24 items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-medium',
+        running ? 'bg-surface-2 text-fg' : 'bg-accent text-accent-fg',
+        status.starting && 'opacity-70',
+      )}
+    >
+      <Power className={cn('size-4', status.starting && 'spin')} />
+      {label}
+    </button>
   );
 }
 
@@ -264,7 +311,7 @@ export function Shell({ children }: { children: ReactNode }) {
       <div className="relative flex min-w-0 flex-1 flex-col">
         <TopBar />
         <main className="relative min-h-0 flex-1 overflow-y-auto">
-          <div key={page} className="page-in mx-auto w-full max-w-[1400px] px-5 pt-5 pb-8 max-md:px-3 max-md:pt-3 max-md:pb-28">{children}</div>
+          <div key={page} className="page-in mx-auto w-full max-w-[1400px] px-5 pt-5 pb-8 max-md:px-3 max-md:pt-3 max-md:pb-40">{children}</div>
         </main>
       </div>
       <BottomDock />

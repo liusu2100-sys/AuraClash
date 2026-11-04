@@ -404,19 +404,60 @@ export interface ProbeResult {
   latencyMs: number;
 }
 
+export interface IPQualityFactor {
+  label: string;
+  delta: number;
+  detail: string;
+}
+
+export interface IPQualityScene {
+  name: string;
+  fit: 'good' | 'warn' | 'bad';
+  detail: string;
+}
+
+/** 本机根据公开字段估算的纯净度，不是平台官方风控结论 */
+export interface IPQuality {
+  score: number;
+  risk?: number;
+  riskLabel?: string;
+  level: 'good' | 'warn' | 'bad';
+  label: string;
+  typeLabel: string;
+  factors: IPQualityFactor[];
+  scenes: IPQualityScene[];
+}
+
 export interface IPInfo {
   ip: string;
   country: string;
   countryCode: string;
   city: string;
+  latitude?: number;
+  longitude?: number;
   asn: string;
   org: string;
+  company?: string;
+  network?: string;
+  rir?: string;
+  timezone?: string;
+  asnDomain?: string;
+  companyDomain?: string;
+  registeredCountry?: string;
   type: string;
   isDatacenter: boolean;
   isProxy: boolean;
   isVpn: boolean;
+  isTor?: boolean;
+  isAbuser?: boolean;
+  /** 数据源是否返回了滥用评分。没有这个字段时不能把风险当成 0 */
+  abuseKnown?: boolean;
+  isMobile?: boolean;
+  isResidential?: boolean;
+  isNative?: boolean;
   abuseScore: number;
   latencyMs: number;
+  quality?: IPQuality;
 }
 
 export interface NATResult {

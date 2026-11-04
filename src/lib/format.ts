@@ -29,8 +29,9 @@ export function latencyLevel(ms: number | null | undefined): LatencyLevel {
   return 'bad';
 }
 
-export function latestDelay(history: { delay: number }[] | undefined): number {
-  if (!history || history.length === 0) return 0;
+/** 没有测速记录时返回 null。0 表示测过但超时。 */
+export function latestDelay(history: { delay: number }[] | undefined): number | null {
+  if (!history || history.length === 0) return null;
   return history[history.length - 1].delay;
 }
 

@@ -76,12 +76,12 @@ export function Card({ className, children, ...rest }: React.HTMLAttributes<HTML
 
 export function CardHeader({ title, desc, actions, icon, className }: { title: ReactNode; desc?: ReactNode; actions?: ReactNode; icon?: ReactNode; className?: string }) {
   return (
-    <div className={cn('flex items-start justify-between gap-3 px-4 pt-3.5 pb-2', className)}>
+    <div className={cn('flex flex-col gap-2 px-4 pt-3.5 pb-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3', className)}>
       <div className="flex min-w-0 items-start gap-2.5">
         {icon && <div className="mt-0.5 text-muted">{icon}</div>}
         <div className="min-w-0">
           <div className="truncate text-[13px] font-semibold tracking-tight">{title}</div>
-          {desc && <div className="mt-0.5 text-xs text-muted">{desc}</div>}
+          {desc && <div className="mt-0.5 text-xs leading-5 text-muted">{desc}</div>}
         </div>
       </div>
       {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
@@ -118,6 +118,13 @@ export function LatencyPill({ ms, testing, className }: { ms: number | null | un
         <Loader2 className="size-3 spin" />
       </Badge>
     );
+  if (ms == null) {
+    return (
+      <Badge tone="neutral" mono className={cn('min-w-12 justify-center', className)}>
+        未测
+      </Badge>
+    );
+  }
   const lv = latencyLevel(ms);
   return (
     <Badge tone={levelTone[lv]} mono className={cn('min-w-12 justify-center', className)}>

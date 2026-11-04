@@ -537,7 +537,35 @@ export function Settings() {
             <Row title="系统代理绕过" desc="这些地址不经过代理，用逗号或分号分隔">
               <CommitInput value={settings.proxyBypass} onCommit={(v) => set({ proxyBypass: v })} className="w-80 font-mono text-xs max-sm:w-full" />
             </Row>
-            <Row title={<span className="flex items-center gap-2">虚拟网卡（TUN）{!info.tunPermission && info.platform !== 'android' && <Badge tone="warn">未授权</Badge>}</span>} desc="创建虚拟网卡接管全部流量，需要管理员权限">
+            <Row
+              title={<span className="flex items-center gap-2">虚拟网卡（TUN）{!info.tunPermission && info.platform !== 'android' && <Badge tone="warn">未授权</Badge>}</span>}
+              desc={
+                isWin && !info.tunPermission
+                  ? '需要管理员权限。打开开关，或点「以管理员重启」，系统会弹出授权，同意后程序自动重启'
+                  : isWin
+                    ? '当前已是管理员，虚拟网卡可以接管全部流量'
+                    : '创建虚拟网卡接管全部流量，需要管理员权限'
+              }
+            >
+              {!info.tunPermission && info.platform !== 'android' && isWin && (
+                <Button
+                  size="sm"
+                  variant="soft"
+                  loading={granting}
+                  icon={<ShieldAlert className="size-3.5" />}
+                  onClick={async () => {
+                    setGranting(true);
+                    try {
+                      await backend!.restartAsAdmin();
+                    } catch (e) {
+                      toast('error', String(e));
+                      setGranting(false);
+                    }
+                  }}
+                >
+                  以管理员重启
+                </Button>
+              )}
               {!info.tunPermission && info.platform !== 'android' && !isWin && (
                 <Button
                   size="sm"

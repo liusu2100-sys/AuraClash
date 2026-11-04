@@ -124,15 +124,15 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
 
   return (
     <Card className={cn('group/card flex flex-col p-4', active && 'border-accent ring-2 ring-accent/15')} {...dragProps}>
-      <div className="flex items-start justify-between gap-2">
-        <GripVertical className="mt-1 -ml-2 size-4 shrink-0 cursor-grab text-subtle opacity-0 transition-opacity group-hover/card:opacity-100" aria-label="拖动排序" />
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <GripVertical className="mt-1 -ml-2 hidden size-4 shrink-0 cursor-grab text-subtle opacity-0 transition-opacity group-hover/card:opacity-100 sm:block" aria-label="拖动排序" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="truncate text-[14px] font-semibold">{p.name}</span>
             {active && <Badge tone="accent">使用中</Badge>}
           </div>
         </div>
-        <div className="flex shrink-0 items-center">
+        <div className="flex shrink-0 items-center justify-end">
           {p.kind !== 'local' && (
             <IconButton label="更新" onClick={() => void act('update', () => backend!.updateProfile(p.id), `「${p.name}」已更新`)}>
               <RefreshCw className={cn('size-3.5', busy === 'update' && 'spin')} />
