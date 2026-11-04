@@ -2,6 +2,8 @@ package aura
 
 import (
 	"encoding/binary"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"testing"
 )
@@ -199,4 +201,29 @@ func TestClassifyAI(t *testing.T) {
 	if s, _ := ClassifyGemini(400, `User location is not supported for the API use.`); s != StatusBlocked {
 		t.Error(s)
 	}
+}
+
+func TestShutdownEndpointRequiresSecret(t *testing.T) {
+	h := NewHandler("s3cret")
+	for len(ShutdownRequested) > 0 {
+		<-ShutdownRequested
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/aura/shutdown", nil))
+	if rec.Code != http.StatusUnauthorized || len(ShutdownRequested) != 0 {
+		t.Fatalf("未鉴权不应触发退出：%d", rec.Code)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/aura/shutdown", nil)
+	req.Header.Set("Authorization", "Bearer s3cret")
+	for range 2 { // 重复请求不能阻塞
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("状态码 %d", rec.Code)
+		}
+	}
+	if len(ShutdownRequested) != 1 {
+		t.Fatal("未触发退出")
+	}
+	<-ShutdownRequested
 }

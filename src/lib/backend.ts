@@ -78,7 +78,7 @@ export interface Backend {
   restartAsAdmin(): Promise<void>;
   openDataDir(): Promise<void>;
   onEvent<T>(
-    name: 'settings-changed' | 'core-status' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart',
+    name: 'settings-changed' | 'core-status' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice',
     cb: (payload: T) => void,
   ): Unsubscribe;
 

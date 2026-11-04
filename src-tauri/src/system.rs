@@ -52,6 +52,46 @@ pub fn resolve_port_conflicts(s: &mut Settings) -> Vec<String> {
     changes
 }
 
+/// 校验设置里的端口改动：运行中改到被占用的端口时，内核不会报错，只是悄悄不监听，
+/// 所以必须在保存前拦下。启动时的自动避让见 resolve_port_conflicts。
+pub fn check_port_change(old: &Settings, new: &Settings) -> Result<(), String> {
+    let ports = |s: &Settings| {
+        [
+            ("混合代理端口", s.mixed_port),
+            ("控制器端口", s.controller_port),
+            ("扩展 API 端口", s.aura_port),
+            ("SOCKS 端口", s.socks_port),
+            ("HTTP 端口", s.http_port),
+            ("Redir 端口", s.redir_port),
+            ("TProxy 端口", s.tproxy_port),
+        ]
+    };
+    let (before, after) = (ports(old), ports(new));
+    if before == after {
+        return Ok(());
+    }
+    for (label, port) in &after[..3] {
+        if *port == 0 {
+            return Err(format!("{label}不能为 0"));
+        }
+    }
+    let mut used = vec![("PAC 端口", pac_port(new))];
+    for (label, port) in after.iter().filter(|(_, p)| *p != 0) {
+        if let Some((other, _)) = used.iter().find(|(_, p)| p == port) {
+            return Err(format!("{label} {port} 与{other}相同"));
+        }
+        used.push((label, *port));
+    }
+    for (i, (label, port)) in after.iter().enumerate() {
+        let wide = new.allow_lan && i != 1 && i != 2;
+        // 本程序已经占着的端口不算冲突，比如两个端口互换
+        if *port != 0 && !before.iter().any(|(_, p)| p == port) && !port_free(*port, wide) {
+            return Err(format!("{label} {port} 已被其他程序占用"));
+        }
+    }
+    Ok(())
+}
+
 // ===== PAC =====
 
 pub fn pac_port(s: &Settings) -> u16 {
@@ -319,6 +359,45 @@ pub async fn webdav_delete(s: &Settings, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_change_is_validated_before_saving() {
+        let old = Settings::default();
+        let blocker = TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = blocker.local_addr().unwrap().port();
+
+        let mut s = old.clone();
+        s.mixed_port = busy;
+        assert!(check_port_change(&old, &s).unwrap_err().contains("已被其他程序占用"));
+
+        s = old.clone();
+        s.mixed_port = old.controller_port;
+        assert!(check_port_change(&old, &s).unwrap_err().contains("相同"));
+
+        s = old.clone();
+        s.aura_port = pac_port(&old);
+        assert!(check_port_change(&old, &s).unwrap_err().contains("PAC"));
+
+        s = old.clone();
+        s.mixed_port = 0;
+        assert!(check_port_change(&old, &s).unwrap_err().contains("不能为 0"));
+
+        // 额外端口可以关闭；只有端口以外的改动时不做检查
+        s = old.clone();
+        s.socks_port = 0;
+        assert!(check_port_change(&old, &s).is_ok());
+        s = old.clone();
+        s.theme = "dark".into();
+        assert!(check_port_change(&old, &s).is_ok());
+
+        // 自己占着的端口互换不算冲突
+        let mut a = old.clone();
+        a.socks_port = busy;
+        let mut b = a.clone();
+        b.socks_port = a.mixed_port;
+        b.mixed_port = busy;
+        assert!(check_port_change(&a, &b).is_ok());
+    }
 
     #[test]
     fn port_conflicts_are_resolved() {

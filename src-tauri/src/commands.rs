@@ -64,6 +64,29 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
     state.settings()
 }
 
+/// 保存前的校验。这些错误内核要么不报，要么要等到下次启动才暴露。
+fn validate_settings(state: &AppState, old: &Settings, new: &Settings) -> R<()> {
+    if !["rule", "global", "direct"].contains(&new.mode.as_str()) {
+        return Err(format!("无效的代理模式：{}", new.mode));
+    }
+    if !["debug", "info", "warning", "error", "silent"].contains(&new.log_level.as_str()) {
+        return Err(format!("无效的日志级别：{}", new.log_level));
+    }
+    if new.active_profile != old.active_profile {
+        if let Some(id) = &new.active_profile {
+            if !state.profiles.lock().unwrap().items.iter().any(|p| &p.id == id) {
+                return Err("配置不存在".into());
+            }
+        }
+    }
+    // macOS / Linux 没授权时内核不报错，只是 TUN 不生效，开关却显示已开启
+    #[cfg(all(desktop, unix))]
+    if new.tun_enabled && !old.tun_enabled && !core::tun_permission() {
+        return Err("虚拟网卡需要先授权：请到「设置 → 虚拟网卡」点「授权」".into());
+    }
+    crate::system::check_port_change(old, new)
+}
+
 /// 应用设置补丁并处理副作用（重载内核、系统代理、开机自启等）。
 pub async fn apply_patch(app: &AppHandle, patch: serde_json::Value) -> R<Settings> {
     let state = app.state::<AppState>();
@@ -73,6 +96,7 @@ pub async fn apply_patch(app: &AppHandle, patch: serde_json::Value) -> R<Setting
     if new == old {
         return Ok(new);
     }
+    validate_settings(&state, &old, &new)?;
     state.save_settings(new.clone())?;
 
     // 未提权时不要让内核带着 TUN 启动失败。先记下开关，退出后再以管理员身份打开。
@@ -112,15 +136,35 @@ pub async fn apply_patch(app: &AppHandle, patch: serde_json::Value) -> R<Setting
         || new.tun != old.tun
         || new.dns != old.dns;
 
+    let was_alive = core::is_alive(&state);
     let mut result = Ok(());
     if needs_restart {
-        result = core::start(&state).await.map(|_| ());
+        if !core::user_stopped(&state) {
+            result = core::start(&state).await.map(|_| ());
+        }
     } else if needs_reload {
         result = core::reload(&state).await.map(|_| ());
-    } else if new.mode != old.mode {
+    } else if new.mode != old.mode && was_alive {
         result = core::patch_configs(&state, serde_json::json!({ "mode": new.mode })).await;
     }
-    if new.system_proxy != old.system_proxy || (new.system_proxy && new.mixed_port != old.mixed_port) {
+    // 内核正常运行时拒绝了新配置：撤销保存，否则下次启动就起不来。
+    // 内核本来就没在运行时不撤销，用户可能正靠这次修改让它恢复
+    if let (Err(e), true) = (&result, was_alive) {
+        let e = e.clone();
+        state.save_settings(old)?;
+        if needs_restart {
+            let _ = core::start(&state).await;
+        } else {
+            core::restore_runtime(&state);
+        }
+        emit_settings(app);
+        emit_status(app);
+        return Err(format!("{e}（改动未保存）"));
+    }
+    // 内核没运行时不能把系统代理指过去，否则整机断网；启动内核时会补上
+    let proxy_changed = new.system_proxy != old.system_proxy
+        || (new.system_proxy && (new.mixed_port != old.mixed_port || new.proxy_bypass != old.proxy_bypass));
+    if proxy_changed && (core::is_alive(&state) || !new.system_proxy) {
         if let Err(e) = sysproxy::apply(&state) {
             result = result.and(Err(e));
         }
@@ -144,7 +188,7 @@ pub async fn apply_patch(app: &AppHandle, patch: serde_json::Value) -> R<Setting
         let visible = app.get_webview_window("main").map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
         crate::window::apply_dock(app, visible);
     }
-    if (new.pac_enabled != old.pac_enabled || new.pac_script != old.pac_script) && new.system_proxy {
+    if (new.pac_enabled != old.pac_enabled || new.pac_script != old.pac_script) && new.system_proxy && core::is_alive(&state) {
         if let Err(e) = sysproxy::apply(&state) {
             result = result.and(Err(e));
         }
@@ -165,12 +209,60 @@ pub async fn patch_settings(app: AppHandle, patch: serde_json::Value) -> R<Setti
 #[tauri::command]
 pub fn get_core_status(state: State<'_, AppState>) -> CoreStatus {
     let alive = core::is_alive(&state);
-    let mut st = state.status.lock().unwrap();
+    // 只反映现状，不改存的状态：崩溃监视要靠「运行中但进程没了」来发现异常
+    let mut st = state.status.lock().unwrap().clone();
     if st.running && !alive {
         st.running = false;
         st.error.get_or_insert_with(|| "内核已退出".into());
     }
-    st.clone()
+    st
+}
+
+/// 内核意外退出时通知界面并自动重启。反复退出就停手，并把系统代理还回去，否则整机断网
+#[cfg(desktop)]
+pub fn spawn_core_monitor(app: AppHandle) {
+    const MAX_RESTARTS: usize = 3;
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
+    tauri::async_runtime::spawn(async move {
+        let mut restarts: Vec<std::time::Instant> = vec![];
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let state = app.state::<AppState>();
+            let (running, starting) = {
+                let st = state.status.lock().unwrap();
+                (st.running, st.starting)
+            };
+            if !running || starting || core::is_alive(&state) {
+                continue;
+            }
+            let reason = core::exit_reason(&state);
+            log::error!("内核意外退出: {reason}");
+            {
+                let mut st = state.status.lock().unwrap();
+                st.running = false;
+                st.error = Some(reason.clone());
+            }
+            emit_status(&app);
+            restarts.retain(|t| t.elapsed() < WINDOW);
+            if restarts.len() >= MAX_RESTARTS {
+                sysproxy::clear_if_owned(&state);
+                tray::refresh(&app);
+                let _ = app.emit("core-error", format!("内核反复退出，已停止自动重启并关闭系统代理：{reason}"));
+                continue;
+            }
+            restarts.push(std::time::Instant::now());
+            match restart_core_inner(&app).await {
+                Ok(_) => {
+                    let _ = app.emit("core-notice", "内核意外退出，已自动重启");
+                }
+                Err(e) => {
+                    sysproxy::clear_if_owned(&state);
+                    tray::refresh(&app);
+                    let _ = app.emit("core-error", format!("内核意外退出且无法重启，已关闭系统代理：{e}"));
+                }
+            }
+        }
+    });
 }
 
 pub async fn restart_core_inner(app: &AppHandle) -> R<CoreStatus> {
@@ -208,7 +300,8 @@ pub async fn restart_core(app: AppHandle) -> R<CoreStatus> {
 #[tauri::command]
 pub async fn stop_core(app: AppHandle) -> R<CoreStatus> {
     let state = app.state::<AppState>();
-    core::stop(&state);
+    let _guard = state.op_lock.lock().await;
+    core::stop_by_user(&state);
     #[cfg(desktop)]
     {
         crate::sysproxy::clear_if_owned(&state);
@@ -267,7 +360,7 @@ async fn activate_if_first(app: &AppHandle, id: &str) -> R<()> {
     let active = state.settings().active_profile;
     let exists = active.as_ref().is_some_and(|a| state.profiles.lock().unwrap().items.iter().any(|p| &p.id == a));
     if !exists {
-        apply_patch(app, serde_json::json!({ "activeProfile": id })).await?;
+        apply_patch(app, serde_json::json!({ "activeProfile": id })).await.map_err(|e| format!("订阅已保存，但未能启用：{e}"))?;
     }
     Ok(())
 }
@@ -293,8 +386,8 @@ pub async fn import_profile(app: AppHandle, url: String, name: Option<String>, a
     };
     fill_stats(&mut p, &text);
     let p = upsert_profile(&state, p, &text)?;
-    activate_if_first(&app, &p.id).await?;
     emit_profiles(&app);
+    activate_if_first(&app, &p.id).await?;
     Ok(p)
 }
 
@@ -311,14 +404,26 @@ pub async fn create_local_profile(app: AppHandle, name: String, content: String)
     };
     fill_stats(&mut p, &text);
     let p = upsert_profile(&state, p, &text)?;
-    activate_if_first(&app, &p.id).await?;
     emit_profiles(&app);
+    activate_if_first(&app, &p.id).await?;
     Ok(p)
+}
+
+/// 重载正在使用的配置。内核拒绝时恢复旧内容，否则下次启动就起不来
+async fn reload_or_restore(state: &AppState, previous: Profile, previous_text: &str) -> R<()> {
+    let _g = state.op_lock.lock().await;
+    if let Err(e) = core::reload(state).await {
+        upsert_profile(state, previous, previous_text)?;
+        core::restore_runtime(state);
+        return Err(e);
+    }
+    Ok(())
 }
 
 pub async fn update_profile_inner(app: &AppHandle, id: &str) -> R<Profile> {
     let state = app.state::<AppState>();
     let mut p = state.profiles.lock().unwrap().items.iter().find(|p| p.id == id).cloned().ok_or("配置不存在")?;
+    let mut previous = p.clone();
     let result = if p.kind == "aura" {
         let mut cfg = state.aurasub.lock().unwrap().clone();
         build_aurasub_profile(&state, &mut cfg).await.map(|(text, _)| text)
@@ -344,10 +449,16 @@ pub async fn update_profile_inner(app: &AppHandle, id: &str) -> R<Profile> {
             p.updated_at = profiles::now();
             p.last_error = None;
             fill_stats(&mut p, &text);
+            let previous_text = fs::read_to_string(state.dirs.profile_file(id)).unwrap_or_default();
             let p = upsert_profile(&state, p, &text)?;
             if state.settings().active_profile.as_deref() == Some(id) {
-                let _g = state.op_lock.lock().await;
-                core::reload(&state).await?;
+                // 服务商推来的内容内核不接受：继续用旧配置，把原因显示在卡片上
+                if let Err(e) = reload_or_restore(&state, previous.clone(), &previous_text).await {
+                    previous.last_error = Some(e.clone());
+                    upsert_profile(&state, previous, &previous_text)?;
+                    emit_profiles(app);
+                    return Err(e);
+                }
             }
             emit_profiles(app);
             Ok(p)
@@ -373,11 +484,18 @@ pub async fn delete_profile(app: AppHandle, id: String) -> R<()> {
     state.profiles.lock().unwrap().items.retain(|p| p.id != id);
     state.save_profiles()?;
     let _ = fs::remove_file(state.dirs.profile_file(&id));
-    if state.settings().active_profile.as_deref() == Some(&id) {
-        let next = state.profiles.lock().unwrap().items.first().map(|p| p.id.clone());
-        apply_patch(&app, serde_json::json!({ "activeProfile": next })).await?;
+    for kind in ["merge", "script"] {
+        let _ = fs::remove_file(state.dirs.extend_file(&id, kind));
     }
     emit_profiles(&app);
+    if state.settings().active_profile.as_deref() == Some(&id) {
+        let next = state.profiles.lock().unwrap().items.first().map(|p| p.id.clone());
+        // 下一个配置内核不接受时，退回没有配置的状态，不能留着指向已删除的配置
+        if let Err(e) = apply_patch(&app, serde_json::json!({ "activeProfile": next })).await {
+            apply_patch(&app, serde_json::json!({ "activeProfile": null })).await?;
+            return Err(format!("已删除，但无法切换到下一个配置：{e}"));
+        }
+    }
     Ok(())
 }
 
@@ -388,6 +506,9 @@ pub async fn activate_profile(app: AppHandle, id: String) -> R<Settings> {
 
 #[tauri::command]
 pub fn read_profile(state: State<'_, AppState>, id: String) -> R<String> {
+    if !state.profiles.lock().unwrap().items.iter().any(|p| p.id == id) {
+        return Err("配置不存在".into());
+    }
     fs::read_to_string(state.dirs.profile_file(&id)).map_err(|e| format!("读取配置失败: {e}"))
 }
 
@@ -396,14 +517,15 @@ pub async fn save_profile(app: AppHandle, id: String, content: String, name: Opt
     let state = app.state::<AppState>();
     serde_yaml::from_str::<serde_yaml::Value>(&content).map_err(|e| format!("YAML 语法错误：{e}"))?;
     let mut p = state.profiles.lock().unwrap().items.iter().find(|p| p.id == id).cloned().ok_or("配置不存在")?;
+    let previous = p.clone();
+    let previous_text = fs::read_to_string(state.dirs.profile_file(&id)).unwrap_or_default();
     if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
         p.name = n;
     }
     fill_stats(&mut p, &content);
     let p = upsert_profile(&state, p, &content)?;
     if state.settings().active_profile.as_deref() == Some(id.as_str()) {
-        let _g = state.op_lock.lock().await;
-        core::reload(&state).await?;
+        reload_or_restore(&state, previous, &previous_text).await?;
     }
     emit_profiles(&app);
     Ok(p)
@@ -470,11 +592,17 @@ pub async fn save_extend(app: AppHandle, scope: String, kind: String, content: S
     check_scope(&scope, &kind)?;
     let state = app.state::<AppState>();
     let preview = core::build(&state, Some((&scope, &kind, &content)))?;
-    fs::write(state.dirs.extend_file(&scope, &kind), &content).map_err(|e| format!("保存失败：{e}"))?;
+    let path = state.dirs.extend_file(&scope, &kind);
+    let previous = state.read_extend(&scope, &kind);
+    fs::write(&path, &content).map_err(|e| format!("保存失败：{e}"))?;
     let affects_active = scope == "global" || state.settings().active_profile.as_deref() == Some(scope.as_str());
     if affects_active {
         let _g = state.op_lock.lock().await;
-        core::reload(&state).await?;
+        if let Err(e) = core::reload(&state).await {
+            fs::write(&path, previous).map_err(|e| format!("恢复失败：{e}"))?;
+            core::restore_runtime(&state);
+            return Err(e);
+        }
     }
     Ok(preview.notices)
 }
@@ -657,14 +785,19 @@ pub async fn aurasub_apply(app: AppHandle, config: AuraSubConfig) -> R<(Profile,
         p.userinfo = Some(sum);
     }
     fill_stats(&mut p, &text);
+    let previous = state.profiles.lock().unwrap().items.iter().find(|x| x.id == AURA_PROFILE_ID).cloned();
+    let previous_text = fs::read_to_string(state.dirs.profile_file(AURA_PROFILE_ID)).unwrap_or_default();
     let p = upsert_profile(&state, p, &text)?;
-    if state.settings().active_profile.as_deref() == Some(AURA_PROFILE_ID) {
-        let _g = state.op_lock.lock().await;
-        core::reload(&state).await?;
-    } else {
-        apply_patch(&app, serde_json::json!({ "activeProfile": AURA_PROFILE_ID })).await?;
-    }
     emit_profiles(&app);
+    match previous {
+        Some(prev) if state.settings().active_profile.as_deref() == Some(AURA_PROFILE_ID) => {
+            reload_or_restore(&state, prev, &previous_text).await?;
+            emit_profiles(&app);
+        }
+        _ => {
+            apply_patch(&app, serde_json::json!({ "activeProfile": AURA_PROFILE_ID })).await?;
+        }
+    }
     Ok((p, report))
 }
 

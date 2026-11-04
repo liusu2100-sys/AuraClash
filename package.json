@@ -11,7 +11,8 @@
     "test": "vitest run",
     "typecheck": "tsc -b --noEmit",
     "tauri": "tauri",
-    "core:build": "node scripts/build-core.mjs"
+    "core:build": "node scripts/build-core.mjs",
+    "test:app": "node scripts/app-e2e/run.mjs"
   },
   "dependencies": {
     "@codemirror/lang-javascript": "^6.2.5",

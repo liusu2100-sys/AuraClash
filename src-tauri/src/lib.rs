@@ -124,6 +124,7 @@ pub fn run() {
             {
                 system::spawn_pac_server(app.handle().clone());
                 sysproxy::spawn_guard(app.handle().clone());
+                commands::spawn_core_monitor(app.handle().clone());
             }
 
             let state = app.state::<AppState>();
