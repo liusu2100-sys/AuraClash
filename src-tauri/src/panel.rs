@@ -123,7 +123,7 @@ pub fn client_header() -> String {
     format!("AuraClash/{} ({}; {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn device_name() -> String {
+pub(crate) fn device_name() -> String {
     #[cfg(target_os = "macos")]
     if let Ok(out) = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output() {
         let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -199,7 +199,7 @@ pub fn build_payload(device_id: &str, level: &str, hours: Vec<Value>) -> Value {
     })
 }
 
-fn parse_notices(v: &Value) -> Vec<PanelNotice> {
+pub(crate) fn parse_notices(v: &Value) -> Vec<PanelNotice> {
     let Some(list) = v.get("notices").and_then(|n| n.as_array()) else { return vec![] };
     list.iter()
         .filter_map(|n| serde_json::from_value::<PanelNotice>(n.clone()).ok())
@@ -218,6 +218,11 @@ fn parse_notices(v: &Value) -> Vec<PanelNotice> {
 
 fn http_client(proxy_port: Option<u16>) -> Result<reqwest::Client, String> {
     let mut b = reqwest::Client::builder().timeout(Duration::from_secs(20)).connect_timeout(Duration::from_secs(8)).no_proxy();
+    // 与订阅下载同一原因：安卓不能走未初始化的平台证书校验器，否则上报会卡死
+    #[cfg(target_os = "android")]
+    {
+        b = b.tls_backend_preconfigured(crate::profiles::mozilla_tls_config()?);
+    }
     if let Some(port) = proxy_port {
         b = b.proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).map_err(|e| e.to_string())?);
     }

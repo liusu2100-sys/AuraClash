@@ -246,6 +246,8 @@ export interface Profile {
   homeUrl: string;
   /** 支持面板协议的订阅（服务商可接收用量上报） */
   panel?: PanelLink | null;
+  /** 账号自动导入的订阅：不能手动删除，退出登录时移除 */
+  managed?: boolean;
 }
 
 /** 面板上报授权：'' 未选择 / denied 拒绝 / basic 基础 / full 含主域名 */
@@ -273,6 +275,47 @@ export interface PanelLink {
   paused: boolean;
   notices: PanelNotice[];
   dismissed: string[];
+}
+
+export interface AccountMember {
+  id: string;
+  username: string;
+  email: string;
+  emailVerified: boolean;
+}
+
+export interface AccountSubscription {
+  status: 'none' | 'active' | 'expiring' | 'expired' | 'disabled' | string;
+  url?: string | null;
+  expiresAt?: number | null;
+  plan?: { id: string; name: string } | null;
+}
+
+export interface AccountMe {
+  member: AccountMember;
+  subscription: AccountSubscription;
+  entitlements: { ads: boolean };
+  links: { member: string; shop: string };
+  notices: PanelNotice[];
+}
+
+/** 账号状态。不含令牌，令牌只在 Rust 侧。 */
+export interface AccountStatus {
+  /** 这个版本是否需要登录 */
+  enabled: boolean;
+  loggedIn: boolean;
+  me?: AccountMe | null;
+  dismissed: string[];
+  offline: boolean;
+  lastError?: string | null;
+  syncError?: string | null;
+}
+
+export interface AccountConfig {
+  version: number;
+  brand: string;
+  registrationEnabled: boolean;
+  inviteRequired: boolean;
 }
 
 export interface UsageValue {

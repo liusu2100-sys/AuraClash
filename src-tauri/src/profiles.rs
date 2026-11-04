@@ -33,6 +33,8 @@ pub struct Profile {
     pub home_url: String,
     /// 支持面板协议的订阅：上报地址、授权状态与服务商公告
     pub panel: Option<crate::panel::PanelLink>,
+    /// 账号自动导入的订阅：由账号管理，用户不能删除，退出登录时移除
+    pub managed: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

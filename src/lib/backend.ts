@@ -1,6 +1,8 @@
 // 数据源抽象：Tauri 真实后端与浏览器模拟后端实现同一接口
 
 import type {
+  AccountConfig,
+  AccountStatus,
   AuraSubConfig,
   ConnectionsSnapshot,
   CoreStatus,
@@ -80,11 +82,19 @@ export interface Backend {
   /** Windows：请求管理员权限并重启。其他系统会拒绝。 */
   restartAsAdmin(): Promise<void>;
   openDataDir(): Promise<void>;
+  accountStatus(): Promise<AccountStatus>;
+  accountConfig(): Promise<AccountConfig>;
+  accountLogin(account: string, password: string): Promise<AccountStatus>;
+  accountRegister(username: string, password: string, email: string, inviteCode: string): Promise<AccountStatus>;
+  accountForgot(account: string): Promise<string>;
+  accountRefresh(): Promise<AccountStatus>;
+  accountLogout(): Promise<AccountStatus>;
+  accountDismissNotice(id: string): Promise<AccountStatus>;
   setPanelConsent(id: string, level: Exclude<PanelConsent, ''>): Promise<Profile>;
   reportPanel(id: string): Promise<Profile>;
   dismissPanelNotice(id: string, noticeId: string): Promise<void>;
   onEvent<T>(
-    name: 'settings-changed' | 'core-status' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice',
+    name: 'account-changed' | 'settings-changed' | 'core-status' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice',
     cb: (payload: T) => void,
   ): Unsubscribe;
 

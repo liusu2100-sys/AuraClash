@@ -63,7 +63,7 @@ function useCustomStyle() {
   }, [css]);
 }
 
-function useTheme() {
+export function useTheme() {
   const theme = useApp((s) => s.settings?.theme ?? 'system');
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');

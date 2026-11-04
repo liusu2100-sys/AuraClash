@@ -25,6 +25,7 @@ import type { DnsOverride, NetInterface, Settings as S, TunOptions } from '../li
 const CodeEditor = lazy(() => import('../components/YamlEditor'));
 
 const SECTIONS = [
+  ['account', '账号'],
   ['net', '网络接管'],
   ['core', '内核与端口'],
   ['sub', '订阅与测速'],
@@ -44,6 +45,78 @@ function Section({ id, title, children }: { id: string; title: string; children:
       <h2 className="mb-2 px-1 text-xs font-medium text-subtle">{title}</h2>
       <Card className="divide-y divide-line">{children}</Card>
     </section>
+  );
+}
+
+const SUBSCRIPTION_LABEL: Record<string, string> = {
+  none: '没有套餐',
+  active: '使用中',
+  expiring: '即将到期',
+  expired: '已到期',
+  disabled: '已停用',
+};
+
+function AccountRows() {
+  const account = useApp((s) => s.account);
+  const backend = useApp((s) => s.backend);
+  const setAccount = useApp((s) => s.setAccount);
+  const toast = useApp((s) => s.toast);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const me = account?.me;
+  if (!me) return null;
+  const sub = me.subscription;
+  const open = (url: string) => void window.open(url, '_blank');
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      const status = await backend!.accountRefresh();
+      setAccount(status);
+      if (status.loggedIn && status.lastError) toast('error', status.lastError);
+    } catch (e) {
+      toast('error', String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const logout = async () => {
+    setBusy(true);
+    try {
+      setAccount(await backend!.accountLogout());
+    } catch (e) {
+      toast('error', String(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Row title={me.member.username} desc={me.member.email || '未绑定邮箱，无法自助找回密码'}>
+        <Button size="sm" variant="ghost" onClick={() => open(me.links.member)}>用户中心</Button>
+        <Button size="sm" variant="ghost" onClick={() => setConfirm(true)}>退出登录</Button>
+      </Row>
+      <Row
+        title={<span className="flex items-center gap-2">{sub.plan?.name || '订阅'}<Badge tone={sub.status === 'active' ? 'good' : sub.status === 'none' ? 'neutral' : 'warn'}>{SUBSCRIPTION_LABEL[sub.status] ?? sub.status}</Badge></span>}
+        desc={account.offline ? `暂时连不上账号服务，显示的是上次的数据${sub.expiresAt ? ` · 到期 ${new Date(sub.expiresAt * 1000).toLocaleDateString()}` : ''}` : sub.expiresAt ? `到期 ${new Date(sub.expiresAt * 1000).toLocaleDateString()}` : sub.status === 'none' ? '购买或兑换后，订阅会自动导入' : '不限到期时间'}
+      >
+        <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} loading={busy} onClick={() => void refresh()}>刷新</Button>
+        <Button size="sm" onClick={() => open(me.links.shop)}>{sub.status === 'none' ? '购买套餐' : '续费'}</Button>
+      </Row>
+      {account.syncError && <div className="px-4 py-2.5 text-xs text-bad">订阅导入失败：{account.syncError}</div>}
+      <Dialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title="退出登录？"
+        desc="会停止内核、关闭系统代理，并移除这个账号的订阅。之后重新登录即可恢复。"
+        footer={
+          <>
+            <Button onClick={() => setConfirm(false)}>取消</Button>
+            <Button variant="danger" loading={busy} onClick={() => void logout()}>退出登录</Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-muted">账号本身和已购买的套餐不受影响。</p>
+      </Dialog>
+    </>
   );
 }
 
@@ -495,6 +568,7 @@ export function Settings() {
   const [css, setCss] = useState('');
   const [nics, setNics] = useState<NetInterface[]>([]);
   const [newUi, setNewUi] = useState('');
+  const account = useApp((s) => s.account);
   if (!settings || !info) return null;
   const set = (patch: Partial<S>) => void patchSettings(patch);
   const isMac = info.platform === 'macos';
@@ -514,13 +588,18 @@ export function Settings() {
       <PageHeader title="设置" />
       <div className="flex gap-8">
         <nav className="sticky top-0 hidden w-36 shrink-0 self-start lg:block" aria-label="设置分区">
-          {SECTIONS.map(([id, label]) => (
+          {SECTIONS.filter(([id]) => id !== 'account' || account?.enabled).map(([id, label]) => (
             <button key={id} onClick={() => document.getElementById(`settings-${id}`)?.scrollIntoView({ behavior: 'smooth' })} className="block h-8 w-full rounded-lg px-2.5 text-left text-[13px] text-muted transition-colors hover:bg-surface-2 hover:text-fg">
               {label}
             </button>
           ))}
         </nav>
         <div className="min-w-0 max-w-3xl flex-1 space-y-6">
+          {account?.enabled && (
+            <Section id="account" title="账号">
+              <AccountRows />
+            </Section>
+          )}
           <Section id="net" title="网络接管">
             <Row title="系统代理" desc={info.systemProxyActive || !settings.systemProxy || settings.pacEnabled ? `将系统代理指向 127.0.0.1:${settings.mixedPort}` : <span className="text-warn">系统代理已被其他程序修改</span>}>
               <Switch checked={settings.systemProxy} onChange={(v) => set({ systemProxy: v })} />

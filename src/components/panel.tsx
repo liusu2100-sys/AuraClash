@@ -5,7 +5,7 @@ import { Bell, ExternalLink, Info, Megaphone, Send, ShieldCheck, TriangleAlert, 
 import { useApp } from '../store/app';
 import { Badge, Button, cn, Dialog } from './ui';
 import { formatRelative } from '../lib/format';
-import type { PanelConsent, Profile } from '../lib/types';
+import type { PanelConsent, PanelNotice, Profile } from '../lib/types';
 
 export const CONSENT_LABEL: Record<PanelConsent, string> = {
   '': '待选择',
@@ -126,17 +126,31 @@ const NOTICE_ICON = { warn: TriangleAlert, error: TriangleAlert, info: Info } as
 
 /** 服务商公告（未关闭的） */
 export function PanelNotices({ className }: { className?: string }) {
+  const setAccount = useApp((s) => s.setAccount);
   const profiles = useApp((s) => s.profiles);
   const backend = useApp((s) => s.backend);
-  const items = profiles.flatMap((p) => (p.panel?.notices ?? []).filter((n) => !p.panel!.dismissed.includes(n.id)).map((n) => ({ p, n })));
+  const account = useApp((s) => s.account);
+  // 账号公告不依赖上报授权。同一条公告也可能随上报下发，只显示一次
+  const accountNotices = account?.enabled ? (account.me?.notices ?? []) : [];
+  const accountIds = new Set(accountNotices.map((n) => n.id));
+  const items: { key: string; source: string; n: PanelNotice; dismiss: () => void }[] = [
+    ...accountNotices
+      .filter((n) => !account!.dismissed.includes(n.id))
+      .map((n) => ({ key: `account-${n.id}`, source: '账号', n, dismiss: () => void backend?.accountDismissNotice(n.id).then(setAccount) })),
+    ...profiles.flatMap((p) =>
+      (p.panel?.notices ?? [])
+        .filter((n) => !p.panel!.dismissed.includes(n.id) && !accountIds.has(n.id))
+        .map((n) => ({ key: p.id + n.id, source: p.name, n, dismiss: () => void backend?.dismissPanelNotice(p.id, n.id) })),
+    ),
+  ];
   if (!items.length) return null;
   return (
     <div className={cn('space-y-2', className)} data-testid="panel-notices">
-      {items.map(({ p, n }) => {
+      {items.map(({ key, source, n, dismiss }) => {
         const Icon = NOTICE_ICON[n.level as keyof typeof NOTICE_ICON] ?? Megaphone;
         return (
           <div
-            key={p.id + n.id}
+            key={key}
             className={cn(
               'flex items-start gap-3 rounded-[var(--radius-card)] border px-4 py-3',
               n.level === 'warn' || n.level === 'error' ? 'border-warn/30 bg-warn-soft' : 'border-line bg-surface',
@@ -146,7 +160,7 @@ export function PanelNotices({ className }: { className?: string }) {
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2 text-[13px] font-medium">
                 {n.title || '服务商公告'}
-                <span className="text-xs font-normal text-subtle"><Bell className="mr-0.5 inline size-3" />{p.name}{n.createdAt ? ` · ${formatRelative(n.createdAt)}` : ''}</span>
+                <span className="text-xs font-normal text-subtle"><Bell className="mr-0.5 inline size-3" />{source}{n.createdAt ? ` · ${formatRelative(n.createdAt)}` : ''}</span>
               </div>
               {n.body && <div className="mt-0.5 text-xs whitespace-pre-line text-muted">{n.body}</div>}
             </div>
@@ -155,7 +169,7 @@ export function PanelNotices({ className }: { className?: string }) {
                 查看<ExternalLink className="size-3" />
               </a>
             )}
-            <button aria-label="关闭公告" className="shrink-0 rounded-md p-0.5 text-subtle hover:bg-surface-2 hover:text-fg" onClick={() => void backend?.dismissPanelNotice(p.id, n.id)}>
+            <button aria-label="关闭公告" className="shrink-0 rounded-md p-0.5 text-subtle hover:bg-surface-2 hover:text-fg" onClick={dismiss}>
               <X className="size-3.5" />
             </button>
           </div>

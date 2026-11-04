@@ -8,6 +8,7 @@ import { Toaster } from './components/common';
 import { Dashboard } from './pages/Dashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PanelConsentPrompt } from './components/panel';
+import { Login } from './pages/Login';
 
 const pages: Record<PageId, React.ComponentType> = {
   dashboard: Dashboard,
@@ -39,6 +40,7 @@ export function App() {
   const bootError = useApp((s) => s.bootError);
   const page = useApp((s) => s.page);
   const boot = useApp((s) => s.boot);
+  const needsLogin = useApp((s) => !!s.account?.enabled && !s.account.loggedIn);
 
   useEffect(() => {
     void boot();
@@ -48,6 +50,15 @@ export function App() {
   }, [boot]);
 
   if (!ready) return <Splash error={bootError} />;
+  // 只挡界面。令牌失效时已经在运行的代理不断开，用户重新登录后接着用
+  if (needsLogin) {
+    return (
+      <TooltipPrimitive.Provider>
+        <Login />
+        <Toaster />
+      </TooltipPrimitive.Provider>
+    );
+  }
   const Page = pages[page];
   return (
     <TooltipPrimitive.Provider>

@@ -1,5 +1,6 @@
 //! AuraClash 桌面端后端入口。
 
+pub mod account;
 pub mod aurasub;
 pub mod commands;
 pub mod config;
@@ -13,6 +14,7 @@ pub mod extend;
 pub mod core;
 pub mod panel;
 pub mod profiles;
+pub mod secure_store;
 pub mod settings;
 pub mod state;
 pub mod sysproxy;
@@ -146,6 +148,7 @@ pub fn run() {
             }
             spawn_auto_update(app.handle().clone());
             panel::spawn_reporter(app.handle().clone());
+            account::init(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -162,6 +165,14 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            account::account_status,
+            account::account_config,
+            account::account_login,
+            account::account_register,
+            account::account_forgot,
+            account::account_refresh,
+            account::account_logout,
+            account::account_dismiss_notice,
             commands::set_panel_consent,
             commands::report_panel,
             commands::dismiss_panel_notice,

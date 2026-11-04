@@ -130,6 +130,7 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
           <div className="flex items-center gap-2">
             <span className="truncate text-[14px] font-semibold">{p.name}</span>
             {active && <Badge tone="accent">使用中</Badge>}
+            {p.managed && <Badge>账号订阅</Badge>}
           </div>
         </div>
         <div className="flex shrink-0 items-center justify-end">
@@ -168,9 +169,11 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
               <Copy className="size-3.5" />
             </IconButton>
           )}
-          <IconButton label="删除" onClick={() => setConfirm(true)} className="hover:text-bad">
-            <Trash2 className="size-3.5" />
-          </IconButton>
+          {!p.managed && (
+            <IconButton label="删除" onClick={() => setConfirm(true)} className="hover:text-bad">
+              <Trash2 className="size-3.5" />
+            </IconButton>
+          )}
         </div>
       </div>
       <div className="mt-1 flex flex-wrap whitespace-nowrap items-center gap-1.5 text-[11px] text-subtle">

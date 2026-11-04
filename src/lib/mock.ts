@@ -2,6 +2,7 @@
 
 import type { Backend, Unsubscribe } from './backend';
 import type {
+  AccountStatus,
   AuraSubConfig,
   Connection,
   LogEntry,
@@ -215,6 +216,24 @@ function mockUsage(q: UsageQuery, tags: string[]): UsageResult {
 }
 
 export function createMockBackend(): Backend {
+  // 地址带 login 参数时模拟需要登录的版本。测试密码是 password1
+  let account: AccountStatus = { enabled: typeof location !== 'undefined' && new URLSearchParams(location.search).has('login'), loggedIn: false, me: null, dismissed: [], offline: false };
+  const setMockAccount = (name: string): AccountStatus => {
+    account = {
+      ...account,
+      loggedIn: true,
+      lastError: null,
+      me: {
+        member: { id: 'm1', username: name, email: `${name.replace(/@.*/, '')}@example.com`, emailVerified: true },
+        subscription: { status: 'active', url: 'https://sub.example.com/s.php?t=mock', expiresAt: now() + 86400 * 30, plan: { id: 'p1', name: '标准版' } },
+        entitlements: { ads: false },
+        links: { member: 'https://sub.example.com/member.php', shop: 'https://sub.example.com/shop.php' },
+        notices: [{ id: 'acc-1', title: '订阅即将到期', body: '续费后更新订阅即可。', level: 'warn', url: 'https://sub.example.com/shop.php', createdAt: now() }],
+      },
+    };
+    emit('account-changed', account);
+    return account;
+  };
   const proxies = buildProxies();
   let settings: Settings = {
     mixedPort: 7899,
@@ -574,6 +593,32 @@ export function createMockBackend(): Backend {
       profiles = [...profiles];
       emit('profiles-changed', profiles);
       return p;
+    },
+    accountStatus: async () => account,
+    accountConfig: async () => ({ version: 1, brand: 'AuraClash', registrationEnabled: true, inviteRequired: false }),
+    accountLogin: async (name, password) => {
+      await sleep(500);
+      if (password !== 'password1') throw new Error('账号或密码错误。');
+      return setMockAccount(name);
+    },
+    accountRegister: async (name) => {
+      await sleep(500);
+      return setMockAccount(name);
+    },
+    accountForgot: async () => {
+      await sleep(300);
+      return '如果账号存在且绑定了邮箱，我们已发送重置邮件。';
+    },
+    accountRefresh: async () => account,
+    accountLogout: async () => {
+      account = { enabled: account.enabled, loggedIn: false, me: null, dismissed: [], offline: false };
+      emit('account-changed', account);
+      return account;
+    },
+    accountDismissNotice: async (id) => {
+      account = { ...account, dismissed: [...account.dismissed, id] };
+      emit('account-changed', account);
+      return account;
     },
     dismissPanelNotice: async (id, noticeId) => {
       const p = profiles.find((x) => x.id === id);

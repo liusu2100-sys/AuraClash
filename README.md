@@ -73,6 +73,8 @@ npm run core:build
 npm run tauri build
 ```
 
+构建时设置 `AURA_API_BASE=https://你的面板地址`，应用就需要登录账号才能使用，规范见 [docs/ACCOUNT_API.md](docs/ACCOUNT_API.md)。不设置时和基础版一样，不需要登录。
+
 分支规则见 [docs/BRANCHES.md](docs/BRANCHES.md)：通用改动都在 `main`，`dev` 只做后台对接。
 
 ## 目录

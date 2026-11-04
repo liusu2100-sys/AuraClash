@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import { getBackend, type Backend, type Unsubscribe } from '../lib/backend';
 import { withSpeeds } from '../lib/analytics';
 import type {
+  AccountStatus,
   Connection,
   CoreStatus,
   LiveConnection,
@@ -52,6 +53,7 @@ interface AppStore {
   info: RuntimeInfo | null;
   settings: Settings | null;
   status: CoreStatus;
+  account: AccountStatus | null;
   page: PageId;
   paletteOpen: boolean;
 
@@ -81,6 +83,7 @@ interface AppStore {
   setPendingImport(v: { url: string; name?: string } | null): void;
 
   boot(): Promise<void>;
+  setAccount(a: AccountStatus): void;
   go(page: PageId): void;
   setPalette(open: boolean): void;
   toast(kind: Toast['kind'], text: string): void;
@@ -113,6 +116,7 @@ export const useApp = create<AppStore>((set, get) => ({
   backend: null,
   ready: false,
   bootError: null,
+  account: null,
   info: null,
   settings: null,
   status: { running: false, starting: true },
@@ -143,11 +147,17 @@ export const useApp = create<AppStore>((set, get) => ({
   pendingImport: null,
   setPendingImport: (v) => set({ pendingImport: v }),
 
+  setAccount(a) {
+    set({ account: a });
+  },
+
   async boot() {
     try {
       const b = await getBackend();
-      const [info, settings, profiles] = await Promise.all([b.runtimeInfo(), b.getSettings(), b.listProfiles()]);
-      set({ backend: b, info, settings, status: info.status, profiles, ready: true });
+      const [info, settings, profiles, account] = await Promise.all([b.runtimeInfo(), b.getSettings(), b.listProfiles(), b.accountStatus()]);
+      set({ backend: b, info, settings, status: info.status, profiles, account, ready: true });
+
+      b.onEvent<AccountStatus>('account-changed', (a) => set({ account: a }));
 
       b.onEvent<Settings>('settings-changed', (s) => set({ settings: s }));
       b.onEvent<CoreStatus>('core-status', (st) => {

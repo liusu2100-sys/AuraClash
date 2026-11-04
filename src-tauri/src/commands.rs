@@ -367,6 +367,15 @@ async fn activate_if_first(app: &AppHandle, id: &str) -> R<()> {
 
 #[tauri::command]
 pub async fn import_profile(app: AppHandle, url: String, name: Option<String>, allow_insecure: Option<bool>) -> R<Profile> {
+    import_remote_profile(&app, url, name, allow_insecure, false).await
+}
+
+/// 导入账号的订阅
+pub(crate) async fn import_managed_profile(app: &AppHandle, url: &str, name: &str) -> R<Profile> {
+    import_remote_profile(app, url.to_string(), Some(name.to_string()), None, true).await
+}
+
+async fn import_remote_profile(app: &AppHandle, url: String, name: Option<String>, allow_insecure: Option<bool>, managed: bool) -> R<Profile> {
     let state = app.state::<AppState>();
     let opts = profiles::FetchOptions {
         user_agent: state.settings().sub_user_agent,
@@ -388,12 +397,13 @@ pub async fn import_profile(app: AppHandle, url: String, name: Option<String>, a
         allow_insecure: allow_insecure.unwrap_or(false),
         home_url: f.home_url.unwrap_or_default(),
         panel: panel::refresh_link(None, f.panel),
+        managed,
         ..Default::default()
     };
     fill_stats(&mut p, &text);
     let p = upsert_profile(&state, p, &text)?;
-    emit_profiles(&app);
-    activate_if_first(&app, &p.id).await?;
+    emit_profiles(app);
+    activate_if_first(app, &p.id).await?;
     Ok(p)
 }
 
@@ -489,18 +499,26 @@ pub async fn update_profile(app: AppHandle, id: String) -> R<Profile> {
 #[tauri::command]
 pub async fn delete_profile(app: AppHandle, id: String) -> R<()> {
     let state = app.state::<AppState>();
+    if state.profiles.lock().unwrap().items.iter().any(|p| p.id == id && p.managed) {
+        return Err("这是账号的订阅，退出登录时会自动移除".into());
+    }
+    remove_profile(&app, &id).await
+}
+
+pub(crate) async fn remove_profile(app: &AppHandle, id: &str) -> R<()> {
+    let state = app.state::<AppState>();
     state.profiles.lock().unwrap().items.retain(|p| p.id != id);
     state.save_profiles()?;
-    let _ = fs::remove_file(state.dirs.profile_file(&id));
+    let _ = fs::remove_file(state.dirs.profile_file(id));
     for kind in ["merge", "script"] {
-        let _ = fs::remove_file(state.dirs.extend_file(&id, kind));
+        let _ = fs::remove_file(state.dirs.extend_file(id, kind));
     }
-    emit_profiles(&app);
-    if state.settings().active_profile.as_deref() == Some(&id) {
+    emit_profiles(app);
+    if state.settings().active_profile.as_deref() == Some(id) {
         let next = state.profiles.lock().unwrap().items.first().map(|p| p.id.clone());
         // 下一个配置内核不接受时，退回没有配置的状态，不能留着指向已删除的配置
-        if let Err(e) = apply_patch(&app, serde_json::json!({ "activeProfile": next })).await {
-            apply_patch(&app, serde_json::json!({ "activeProfile": null })).await?;
+        if let Err(e) = apply_patch(app, serde_json::json!({ "activeProfile": next })).await {
+            apply_patch(app, serde_json::json!({ "activeProfile": null })).await?;
             return Err(format!("已删除，但无法切换到下一个配置：{e}"));
         }
     }
