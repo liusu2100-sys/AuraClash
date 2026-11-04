@@ -28,7 +28,7 @@
 ```powershell
 git clone git@github.com:liusu2100-sys/AuraClash.git
 cd AuraClash
-git checkout dev
+git checkout main
 npm ci
 npm run core:build     # 生成 src-tauri/binaries/aura-core-x86_64-pc-windows-msvc.exe
 npm run tauri dev
