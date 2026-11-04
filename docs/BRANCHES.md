@@ -25,6 +25,16 @@ git merge main
 
 `main` 上每次有通用改动，都要及时合并到 `dev`，避免两边分叉太远。
 
+## 切换分支后
+
+内核文件不入库，切换分支后要重新编译，否则跑的还是另一个分支的内核：
+
+```
+npm run core:build
+```
+
+比如从 `main` 切到 `dev` 后没有重新编译，「流量统计」页会显示 `HTTP 404`。
+
 ## 测试
 
 `scripts/app-e2e/run.mjs` 是通用的真实应用实测，两个分支共用。`dev` 多一个 `scripts/app-e2e/panel.mjs`，放流量统计和上报的用例，`run.mjs` 检测到它存在才会加载。通用用例改在 `run.mjs`，后台用例改在 `panel.mjs`。
