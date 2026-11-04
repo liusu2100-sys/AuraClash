@@ -4,12 +4,12 @@
 
 ## 分支与版本
 
-| 分支 / 标签 | 内容 |
+| 分支 | 内容 |
 | --- | --- |
-| `v0.1.0` 标签（`main`） | 基础版本 |
-| `dev` | 进阶版本 0.2.0：本机流量统计 + 面板用量上报，见 [PANEL_PROTOCOL.md](PANEL_PROTOCOL.md) |
+| `main` | 基础版，所有通用的改动和升级都在这里做，包括 Windows 适配 |
+| `dev` | 只做对接 netboard 后台的功能（流量统计、面板上报）；通用改动从 `main` 合并过来，不反向合并 |
 
-Windows 适配在 `dev` 上继续开发。
+分支规则见 [BRANCHES.md](BRANCHES.md)。
 
 ## 环境
 
@@ -47,8 +47,6 @@ npx playwright install chromium
 node scripts/ui-e2e.mjs                         # 需要先在 1420 端口运行 vite
 ```
 
-如果要连同 netboard 一起测上报，先设置 `$env:NETBOARD_DIR="<netboard 目录>"`，再运行 `cargo test --test panel_e2e`。
-
 ## Windows 上已有的实现
 
 | 功能 | 位置 | 实现方式 |
@@ -68,7 +66,7 @@ node scripts/ui-e2e.mjs                         # 需要先在 1420 端口运行
    - 启动、关闭、托盘、开机自启；
    - 全局与 PAC 两种系统代理；
    - 以管理员身份运行时的 TUN（wintun）；
-   - 订阅导入、流量统计页、面板上报；
+   - 订阅导入；
    - 单实例与深链接；
    - 自动更新。
 2. **PAC 设置需要通知系统刷新。** 现在只写了注册表，已经打开的程序可能不会立即生效。需要调用 `InternetSetOption`，传入 `INTERNET_OPTION_SETTINGS_CHANGED` 和 `INTERNET_OPTION_REFRESH`。
@@ -76,13 +74,12 @@ node scripts/ui-e2e.mjs                         # 需要先在 1420 端口运行
 4. **安装包。** 目前生成 NSIS 和 MSI 两种。还有两项需要决定：
    - 是否内置固定版本的 WebView2，以兼容没有 WebView2 的系统；
    - 是否在 CI 中增加 ARM64 安装包。
-5. **进程识别。** 「流量统计」里的应用排行依赖 mihomo 的进程识别（`find-process-mode`）。需要确认 Windows 上能拿到正确的进程名。
 
 ## 真实应用实测
 
 `npm run test:app` 用独立 identifier 编译应用，隔离 HOME 后驱动真实界面、真实 Rust 命令和真实内核，不改系统代理、不开 TUN。脚本里的 `pgrep`、`scutil`、`unzip` 目前只在 macOS 上可用，要在 Windows 上跑需要先替换。
 
-内核现在通过 `POST /aura/shutdown` 优雅退出（`core::stop`），Windows 上也走这条路，正常退出时统计不会丢。界面被强杀时 Job 会直接结束内核，最多丢 30 秒统计。
+内核通过 `POST /aura/shutdown` 优雅退出（`core::stop`），Windows 上也走这条路。界面被强杀时由 Job 直接结束内核。
 
 ## CI 发版
 

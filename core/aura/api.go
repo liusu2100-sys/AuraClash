@@ -14,7 +14,7 @@ import (
 
 var Version = "0.2.0"
 
-// ShutdownRequested 由 POST /aura/shutdown 触发：界面要求内核保存统计后退出。
+// ShutdownRequested 由 POST /aura/shutdown 触发：界面要求内核收尾后退出。
 // Windows 没有 SIGTERM，所以优雅退出统一走这个接口。
 var ShutdownRequested = make(chan struct{}, 1)
 

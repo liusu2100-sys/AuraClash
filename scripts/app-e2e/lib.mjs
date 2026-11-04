@@ -1,4 +1,4 @@
-// 真实应用实测的公共设施：隔离启动真实应用、注入驱动、本地节点/订阅/面板/WebDAV 服务
+// 真实应用实测的公共设施：隔离启动真实应用、注入驱动、本地节点/订阅/WebDAV 服务
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -264,13 +264,13 @@ export function socksNode(name) {
   }));
 }
 
-// —— 目标站点 + 订阅 + 面板 + WebDAV ——
+// —— 目标站点 + 订阅 + WebDAV ——
 export const hub = {
   port: 0,
   tlsPort: 0,
   subs: {}, // 路径 → { status, body, headers }
   subReqs: [],
-  panel: { status: 200, body: { ok: true, accepted: 1 }, headers: {}, reports: [] },
+  routes: {}, // 路径 → 处理函数，供分支专有用例注册
   dav: new Map(),
   holds: new Set(),
 };
@@ -298,20 +298,7 @@ function handler(req, res) {
     res.on('close', () => hub.holds.delete(res));
     return;
   }
-  if (u.pathname === '/report') {
-    let chunks = [];
-    req.on('data', (d) => chunks.push(d));
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString();
-      let body = null;
-      try {
-        body = JSON.parse(raw);
-      } catch {}
-      hub.panel.reports.push({ headers: req.headers, body, raw, url: req.url, at: Date.now() });
-      send(hub.panel.status, JSON.stringify(hub.panel.body), { 'Content-Type': 'application/json', ...hub.panel.headers });
-    });
-    return;
-  }
+  if (hub.routes[u.pathname]) return hub.routes[u.pathname](req, res, send);
   if (u.pathname.startsWith('/dav')) return dav(req, res, u, send);
   const s = hub.subs[u.pathname];
   if (s) {

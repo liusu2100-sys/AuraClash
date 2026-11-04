@@ -153,7 +153,7 @@ fn kill_stale(state: &AppState) {
     let _ = fs::remove_file(pid_file(state));
 }
 
-/// 请内核保存统计后自行退出。stop 可能在退出事件里调用，那里没有异步运行时，所以用同步连接
+/// 请内核收尾后自行退出。stop 可能在退出事件里调用，那里没有异步运行时，所以用同步连接
 fn request_shutdown(port: u16, secret: &str) -> bool {
     use std::io::Write;
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -168,7 +168,7 @@ fn request_shutdown(port: u16, secret: &str) -> bool {
     sock.read(&mut head).map(|n| head[..n].starts_with(b"HTTP/1.1 204")).unwrap_or(false)
 }
 
-/// 先让内核自行退出（写盘统计、清理 TUN 路由），超时才强杀
+/// 先让内核自行退出（保存数据、清理 TUN 路由），超时才强杀
 pub fn stop(state: &AppState) {
     // 先改状态：崩溃监视看到「运行中但进程没了」才会介入
     set_status(state, |s| {
