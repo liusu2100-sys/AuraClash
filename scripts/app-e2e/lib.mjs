@@ -9,7 +9,8 @@ import { spawn, execFile, execFileSync } from 'node:child_process';
 
 export const PROJECT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
 // 工作目录：编译产物、隔离 HOME、测试日志都放这里，不碰真实数据
-export const FT = process.env.AURA_E2E_DIR || path.join(os.tmpdir(), 'auraclash-app-e2e');
+// macOS 的临时目录在 /var 下，/var 是符号链接。程序路径含符号链接时 Tauri 拒绝重启自己，这里要取真实路径
+export const FT = process.env.AURA_E2E_DIR || path.join(fs.realpathSync(os.tmpdir()), 'auraclash-app-e2e');
 export const HOME = path.join(FT, 'home');
 export const TMP = path.join(FT, 'tmp');
 export const DATA = path.join(HOME, 'Library/Application Support/io.github.auraclash.ft');
