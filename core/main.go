@@ -125,7 +125,10 @@ func main() {
 	if watchParent {
 		go watchParentExit(sig)
 	}
-	<-sig
+	select {
+	case <-sig:
+	case <-aura.ShutdownRequested:
+	}
 	executor.Shutdown()
 	aura.Usage.Tick()
 	_ = aura.Usage.Flush()

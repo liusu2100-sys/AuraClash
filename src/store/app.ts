@@ -156,11 +156,15 @@ export const useApp = create<AppStore>((set, get) => ({
         if (st.running && !wasRunning) {
           void get().refreshProxies();
           void get().refreshRules();
+        } else if (!st.running && wasRunning) {
+          // 内核没了，节点改从订阅配置读
+          void get().refreshProxies();
         }
       });
       b.onEvent<Profile[]>('profiles-changed', (p) => set({ profiles: p }));
       b.onEvent<string>('core-error', (e) => get().toast('error', String(e)));
       b.onEvent<string>('admin-restart', (e) => get().toast('info', String(e)));
+      b.onEvent<string>('core-notice', (e) => get().toast('info', String(e)));
       b.onEvent('proxies-changed', () => void get().refreshProxies());
       b.onEvent<string>('copy-text', (text) => {
         void navigator.clipboard.writeText(text).then(

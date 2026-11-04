@@ -5,6 +5,7 @@ package aura
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -113,6 +114,7 @@ func StartUsage(dir string) {
 		_ = os.MkdirAll(dir, 0o755)
 		Usage.prune()
 	}
+	go watchRejects()
 	go func() {
 		tick := time.NewTicker(usageSampleInterval)
 		flush := time.NewTicker(usageFlushInterval)
@@ -179,7 +181,10 @@ func (s *UsageStore) Tick() {
 		if lc == nil {
 			lc = &liveConn{info: info, key: s.keyOf(info)}
 			s.live[id] = lc
-			add(lc.key, 0, 0, 1)
+			// 拦截的连接数由 watchRejects 从日志统计，这里再加会重复
+			if lc.key.Kind != KindReject {
+				add(lc.key, 0, 0, 1)
+			}
 		}
 		up, down := info.UploadTotal.Load(), info.DownloadTotal.Load()
 		add(lc.key, up-lc.up, down-lc.down, 0)
@@ -211,6 +216,78 @@ func (s *UsageStore) Tick() {
 		}
 	}
 	s.lastUp, s.lastDown = totalUp, totalDown
+}
+
+// watchRejects 统计被规则拦截的连接。这类连接建立后立刻关闭，定时采样连接表看不到，
+// 内核也没有连接事件接口；日志事件不受日志级别影响，所以从这里取。
+func watchRejects() {
+	for ev := range log.Subscribe() {
+		if host, rule, payload, ok := parseRejectLog(ev.Payload); ok {
+			Usage.addReject(host, rule, payload)
+		}
+	}
+}
+
+// parseRejectLog 解析 mihomo tunnel 的连接日志，只认出站是拦截的那些：
+// [TCP] 源 --> host:port match 规则(载荷) using REJECT，策略组里的拦截写作 组[REJECT]
+func parseRejectLog(line string) (host, rule, payload string, ok bool) {
+	if !strings.HasPrefix(line, "[TCP] ") && !strings.HasPrefix(line, "[UDP] ") {
+		return "", "", "", false
+	}
+	head, chain, found := cutLast(line, " using ")
+	if !found || !isRejectChain(chain) {
+		return "", "", "", false
+	}
+	_, rest, found := strings.Cut(head, " --> ")
+	if !found {
+		return "", "", "", false
+	}
+	// 未命中规则的写法是 doesn't match any rule，不能当成规则段解析
+	addr, _, noRule := strings.Cut(rest, " doesn't match")
+	if !noRule {
+		var matched string
+		addr, matched, _ = strings.Cut(rest, " match ")
+		rule, payload, _ = strings.Cut(matched, "(")
+		payload = strings.TrimSuffix(payload, ")")
+	}
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		host = h
+	}
+	return host, rule, payload, true
+}
+
+func cutLast(s, sep string) (before, after string, found bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
+}
+
+func isRejectChain(chain string) bool {
+	chain = strings.TrimSpace(chain)
+	if i := strings.LastIndex(chain, "["); i >= 0 && strings.HasSuffix(chain, "]") {
+		chain = chain[i+1 : len(chain)-1]
+	}
+	return chain == "REJECT" || chain == "REJECT-DROP"
+}
+
+func (s *UsageStore) addReject(host, rule, payload string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hour := hourOf(s.now())
+	day := s.day(dayOf(hour))
+	s.dirty[dayOf(hour)] = true
+	key := UsageKey{Hour: hour, Tag: s.tag, Kind: KindReject, Node: "REJECT", Rule: rule, Category: categoryOf(rule, payload), Domain: mainDomain(host)}
+	if payload != "" {
+		key.Rule += "," + payload
+	}
+	v := day[key]
+	if v == nil {
+		v = &UsageValue{}
+		day[key] = v
+	}
+	v.Conns++
 }
 
 func (s *UsageStore) keyOf(info *statistic.TrackerInfo) UsageKey {

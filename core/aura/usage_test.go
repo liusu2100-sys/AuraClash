@@ -161,3 +161,46 @@ func TestCategoryAndDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRejectLog(t *testing.T) {
+	cases := []struct {
+		line, host, rule, payload string
+		ok                        bool
+	}{
+		{"[TCP] 127.0.0.1:5000(curl) --> ads.example.com:443 match DomainSuffix(example.com) using REJECT", "ads.example.com", "DomainSuffix", "example.com", true},
+		{"[UDP] 127.0.0.1:5000 --> 1.1.1.1:443 match Network(udp) using Block[REJECT-DROP]", "1.1.1.1", "Network", "udp", true},
+		{"[TCP] 127.0.0.1:5000 --> a.com:80 using REJECT", "a.com", "", "", true},
+		{"[TCP] 127.0.0.1:5000 --> a.com:80 doesn't match any rule using REJECT", "a.com", "", "", true},
+		{"[TCP] 127.0.0.1:5000 --> a.com:80 match Match using Proxy[HK]", "", "", "", false},
+		{"[TCP] 127.0.0.1:5000 --> rejected.com:80 match Domain(using REJECT.com) using DIRECT", "", "", "", false},
+		{"Start initial provider x using REJECT", "", "", "", false},
+	}
+	for _, c := range cases {
+		host, rule, payload, ok := parseRejectLog(c.line)
+		if ok != c.ok || host != c.host || rule != c.rule || payload != c.payload {
+			t.Errorf("%q: got %q %q %q %v", c.line, host, rule, payload, ok)
+		}
+	}
+}
+
+func TestRejectCountedOnceAndKeptPrivate(t *testing.T) {
+	env := &fakeEnv{now: time.Date(2026, 10, 28, 9, 15, 0, 0, time.UTC)}
+	s := testStore(t, env)
+	s.SetTag("p")
+	s.Tick()
+	// REJECT-DROP 会让连接停留一阵，采样和日志都能看到，只能算一次
+	env.conns = []*fakeTracker{{id: "r", info: newInfo([]string{"REJECT"}, "DomainSuffix", "ads.example.com", "x.ads.example.com", "curl")}}
+	s.Tick()
+	s.addReject("x.ads.example.com", "DomainSuffix", "ads.example.com")
+
+	from, to := env.now.Unix()-3600, env.now.Unix()+3600
+	got := s.Query(UsageQuery{From: from, To: to})
+	if got.ByKind[KindReject].Conns != 1 {
+		t.Fatalf("拦截连接应只计一次：%+v", got.ByKind[KindReject])
+	}
+	for _, h := range s.Export(from, to, "p") {
+		if h.Total.Conns != 0 || len(h.Domain) != 0 {
+			t.Fatalf("拦截不应进入上报：%+v", h)
+		}
+	}
+}

@@ -14,6 +14,10 @@ import (
 
 var Version = "0.2.0"
 
+// ShutdownRequested 由 POST /aura/shutdown 触发：界面要求内核保存统计后退出。
+// Windows 没有 SIGTERM，所以优雅退出统一走这个接口。
+var ShutdownRequested = make(chan struct{}, 1)
+
 // Serve 在指定地址启动扩展 API，secret 为空时不鉴权。
 func Serve(addr, secret string) error {
 	ln, err := net.Listen("tcp", addr)
@@ -39,6 +43,7 @@ func NewHandler(secret string) http.Handler {
 	mux.HandleFunc("GET /aura/usage/context", handleUsageContext)
 	mux.HandleFunc("POST /aura/usage/context", handleUsageContext)
 	mux.HandleFunc("DELETE /aura/usage", handleUsageClear)
+	mux.HandleFunc("POST /aura/shutdown", handleShutdown)
 	return withCORS(withAuth(secret, mux))
 }
 
@@ -83,4 +88,12 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 func handleVersion(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"aura": Version, "mihomo": C.Version})
+}
+
+func handleShutdown(w http.ResponseWriter, _ *http.Request) {
+	select {
+	case ShutdownRequested <- struct{}{}:
+	default:
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

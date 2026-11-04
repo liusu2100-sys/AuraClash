@@ -78,6 +78,12 @@ node scripts/ui-e2e.mjs                         # 需要先在 1420 端口运行
    - 是否在 CI 中增加 ARM64 安装包。
 5. **进程识别。** 「流量统计」里的应用排行依赖 mihomo 的进程识别（`find-process-mode`）。需要确认 Windows 上能拿到正确的进程名。
 
+## 真实应用实测
+
+`npm run test:app` 用独立 identifier 编译应用，隔离 HOME 后驱动真实界面、真实 Rust 命令和真实内核，不改系统代理、不开 TUN。脚本里的 `pgrep`、`scutil`、`unzip` 目前只在 macOS 上可用，要在 Windows 上跑需要先替换。
+
+内核现在通过 `POST /aura/shutdown` 优雅退出（`core::stop`），Windows 上也走这条路，正常退出时统计不会丢。界面被强杀时 Job 会直接结束内核，最多丢 30 秒统计。
+
 ## CI 发版
 
 推送 `v*` 标签后，`.github/workflows/build.yml` 会为四个平台打包，并生成一个草稿 Release。

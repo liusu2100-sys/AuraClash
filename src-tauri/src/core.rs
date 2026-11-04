@@ -25,23 +25,22 @@ pub fn core_binary_name() -> String {
 /// 查找 AuraCore。优先可执行文件旁边（Tauri 开发/安装目录），其次 `src-tauri/binaries`。
 pub fn core_binary() -> PathBuf {
     let name = core_binary_name();
+    let plain = if cfg!(windows) { "aura-core.exe" } else { "aura-core" };
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            // 安装包里的内核不带三元组，必须排在最前。否则开发机上打的包会去用源码目录的内核，
+            // macOS 的 setuid 授权也会落到那个文件上
+            candidates.push(dir.join(plain));
             candidates.push(dir.join(&name));
             // `cargo test` 的可执行文件在 target/debug/deps 下，sidecar 在上一层
             if let Some(parent) = dir.parent() {
+                candidates.push(parent.join(plain));
                 candidates.push(parent.join(&name));
             }
         }
     }
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(&name));
-    let plain = if cfg!(windows) { "aura-core.exe" } else { "aura-core" };
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(plain));
-        }
-    }
     candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(name))
 }
 
@@ -154,15 +153,64 @@ fn kill_stale(state: &AppState) {
     let _ = fs::remove_file(pid_file(state));
 }
 
-pub fn stop(state: &AppState) {
-    if let Some(mut child) = state.core.lock().unwrap().take() {
-        let _ = child.kill();
-        let _ = child.wait();
+/// 请内核保存统计后自行退出。stop 可能在退出事件里调用，那里没有异步运行时，所以用同步连接
+fn request_shutdown(port: u16, secret: &str) -> bool {
+    use std::io::Write;
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut sock) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else { return false };
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = sock.set_write_timeout(Some(Duration::from_millis(500)));
+    let req = format!("POST /aura/shutdown HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {secret}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    if sock.write_all(req.as_bytes()).is_err() {
+        return false;
     }
+    let mut head = [0u8; 16];
+    sock.read(&mut head).map(|n| head[..n].starts_with(b"HTTP/1.1 204")).unwrap_or(false)
+}
+
+/// 先让内核自行退出（写盘统计、清理 TUN 路由），超时才强杀
+pub fn stop(state: &AppState) {
+    // 先改状态：崩溃监视看到「运行中但进程没了」才会介入
     set_status(state, |s| {
         s.running = false;
         s.starting = false;
     });
+    let child = state.core.lock().unwrap().take();
+    let ctl = state.core_ctl.lock().unwrap().take();
+    if let Some(mut child) = child {
+        if ctl.is_some_and(|(port, secret)| request_shutdown(port, &secret)) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while std::time::Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// 用户手动停止内核，之后改设置不会把它拉起来
+pub fn stop_by_user(state: &AppState) {
+    state.user_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+    stop(state);
+}
+
+pub fn user_stopped(state: &AppState) -> bool {
+    state.user_stopped.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// 内核拒绝新配置后调用：内核还在跑旧配置，把运行配置文件和状态也恢复回去
+pub fn restore_runtime(state: &AppState) {
+    let _ = write_runtime(state);
+    if is_alive(state) {
+        set_status(state, |st| st.error = None);
+    }
+}
+
+/// 内核退出的原因，取日志里最后一条错误
+#[cfg(desktop)]
+pub fn exit_reason(state: &AppState) -> String {
+    last_error_line(&log_tail(state, 8192)).unwrap_or_else(|| "内核意外退出".into())
 }
 
 pub async fn start(state: &AppState) -> Result<CoreStatus, String> {
@@ -178,6 +226,7 @@ pub async fn start(state: &AppState) -> Result<CoreStatus, String> {
     }
     #[cfg(desktop)]
     {
+        state.user_stopped.store(false, std::sync::atomic::Ordering::SeqCst);
         stop(state);
         set_status(state, |s| {
             s.starting = true;
@@ -218,6 +267,15 @@ async fn spawn_and_wait(state: &AppState) -> Result<String, String> {
             n.push(crate::extend::Notice { scope: "端口".into(), level: "warn".into(), message: c });
         }
     }
+    // 更新程序会让内核文件丢掉 setuid，TUN 此时开不起来，要让用户看得到
+    #[cfg(unix)]
+    if state.settings().tun_enabled && !tun_permission() {
+        state.notices.lock().unwrap().push(crate::extend::Notice {
+            scope: "虚拟网卡".into(),
+            level: "warn".into(),
+            message: "内核没有虚拟网卡权限，TUN 未生效。请到「设置 → 虚拟网卡」点「授权」".into(),
+        });
+    }
     let s = state.settings();
     let bin = core_binary();
     if !bin.exists() {
@@ -253,6 +311,7 @@ async fn spawn_and_wait(state: &AppState) -> Result<String, String> {
     bind_kill_on_parent_exit(&child);
     let _ = fs::write(pid_file(state), child.id().to_string());
     *state.core.lock().unwrap() = Some(child);
+    *state.core_ctl.lock().unwrap() = Some((s.aura_port, s.secret.clone()));
 
     // 首次启动可能需要下载 GEO 数据，最长等待 90 秒
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -279,6 +338,9 @@ async fn spawn_and_wait(state: &AppState) -> Result<String, String> {
 /// 热重载：内核运行中则通过 PUT /configs 应用，否则直接启动。
 pub async fn reload(state: &AppState) -> Result<CoreStatus, String> {
     if !is_alive(state) {
+        if user_stopped(state) {
+            return Ok(state.status.lock().unwrap().clone());
+        }
         return start(state).await;
     }
     let path = write_runtime(state)?;

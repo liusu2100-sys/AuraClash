@@ -29,6 +29,9 @@ jobs:
         run: npm run core:build
       - name: 前端测试与类型检查
         run: npm run typecheck && npm test
+      # default 特性打开了 custom-protocol，编译时要把 dist 打进程序
+      - name: 构建前端
+        run: npm run build
       - name: Rust 测试（含端到端）
         working-directory: src-tauri
         run: cargo test

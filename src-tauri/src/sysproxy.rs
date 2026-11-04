@@ -86,6 +86,8 @@ pub fn clear_if_owned(state: &AppState) {
     if s.pac_enabled && *state.sysproxy_owned.lock().unwrap() {
         let _ = crate::system::set_pac(false, "");
     }
+    // 清理后就不再归本程序管，之后用户自己设的代理不能被再次清掉
+    *state.sysproxy_owned.lock().unwrap() = false;
 }
 
 /// 当前系统代理是否指向本程序（用于界面显示被其他软件篡改的情况）
