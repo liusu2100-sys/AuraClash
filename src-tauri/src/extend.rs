@@ -104,7 +104,7 @@ pub fn apply_merge(cfg: &mut Mapping, merge_text: &str, scope: &str, notices: &m
             if let Value::Sequence(list) = entry {
                 if *front {
                     let mut new = items.clone();
-                    new.extend(list.drain(..));
+                    new.append(list);
                     *list = new;
                 } else {
                     list.extend(items.iter().cloned());
