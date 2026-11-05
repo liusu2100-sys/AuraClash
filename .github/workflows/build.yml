@@ -1,20 +1,28 @@
 name: 构建与测试
 
+# 纯文档改动不跑（macOS、Windows 分钟数很贵）。路径过滤对标签推送不生效，发版不受影响
 on:
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: core/go.mod
-      - uses: actions/setup-node@v4
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -50,7 +58,7 @@ jobs:
           node scripts/ui-e2e.mjs
       - name: 上传界面测试失败截图
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-e2e-failures
           path: ui-e2e-failures/
@@ -64,11 +72,12 @@ jobs:
         platform: [macos-latest, windows-latest]
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: core/go.mod
-      - uses: actions/setup-node@v4
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -94,22 +103,27 @@ jobs:
   app-e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: core/go.mod
-      - uses: actions/setup-node@v4
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      # 实测的编译目录是隔离的（$AURA_E2E_DIR/target），放在仓库外，免得前端工具去扫描它
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> ../../e2e-work/target
       - name: 安装 Linux 依赖
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xvfb dbus-x11 lsof unzip
       - run: npm ci
       - name: 构建内核
         run: npm run core:build
       - name: 真实应用实测
-        run: dbus-run-session -- xvfb-run -a npm run test:app
+        run: AURA_E2E_DIR="$(dirname "$GITHUB_WORKSPACE")/e2e-work" dbus-run-session -- xvfb-run -a npm run test:app
 
   build:
     needs: [test, rust-desktop, app-e2e]
@@ -128,11 +142,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: core/go.mod
-      - uses: actions/setup-node@v4
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
