@@ -403,9 +403,8 @@ mod tests {
     fn port_conflicts_are_resolved() {
         let blocker = TcpListener::bind("127.0.0.1:0").unwrap();
         let busy = blocker.local_addr().unwrap().port();
-        let mut s = Settings::default();
-        s.mixed_port = busy;
-        s.controller_port = busy; // 与混合端口重复
+        // 控制器端口与混合端口重复
+        let mut s = Settings { mixed_port: busy, controller_port: busy, ..Default::default() };
         let changes = resolve_port_conflicts(&mut s);
         assert_ne!(s.mixed_port, busy);
         assert_ne!(s.controller_port, busy);

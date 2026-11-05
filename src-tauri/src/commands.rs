@@ -745,7 +745,7 @@ async fn build_aurasub_profile(state: &AppState, cfg: &mut AuraSubConfig) -> R<(
     if !cfg.sources.iter().any(|s| s.enabled) {
         return Err("没有启用的订阅来源".into());
     }
-    if cfg.options.exclude.trim().len() > 0 {
+    if !cfg.options.exclude.trim().is_empty() {
         regex::Regex::new(&cfg.options.exclude).map_err(|e| format!("过滤正则无效：{e}"))?;
     }
     let (proxies, report) = profiles::run_aurasub(cfg, proxy_port(state), &state.settings().sub_user_agent).await;
@@ -862,7 +862,7 @@ pub fn restart_as_admin(app: AppHandle) -> R<()> {
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
             app.exit(0);
         });
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     {
@@ -1125,4 +1125,116 @@ pub fn dismiss_panel_notice(app: AppHandle, id: String, notice_id: String) -> R<
     state.save_profiles()?;
     emit_profiles(&app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Dirs;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct TempState {
+        state: AppState,
+        root: std::path::PathBuf,
+    }
+
+    impl Drop for TempState {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn temp_state() -> TempState {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!("aura-commands-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let state = AppState::load(Dirs::new(root.clone()).unwrap());
+        TempState { state, root }
+    }
+
+    fn profile(id: &str) -> Profile {
+        Profile { id: id.into(), name: id.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn rejects_invalid_mode_and_log_level() {
+        let t = temp_state();
+        let old = Settings::default();
+        let bad_mode = Settings { mode: "turbo".into(), ..old.clone() };
+        assert!(validate_settings(&t.state, &old, &bad_mode).unwrap_err().contains("代理模式"));
+        let bad_level = Settings { log_level: "verbose".into(), ..old.clone() };
+        assert!(validate_settings(&t.state, &old, &bad_level).unwrap_err().contains("日志级别"));
+        assert!(validate_settings(&t.state, &old, &old).is_ok());
+    }
+
+    #[test]
+    fn active_profile_must_exist() {
+        let t = temp_state();
+        let old = Settings::default();
+        let missing = Settings { active_profile: Some("gone".into()), ..old.clone() };
+        assert_eq!(validate_settings(&t.state, &old, &missing).unwrap_err(), "配置不存在");
+
+        t.state.profiles.lock().unwrap().items.push(profile("p1"));
+        let found = Settings { active_profile: Some("p1".into()), ..old.clone() };
+        assert!(validate_settings(&t.state, &old, &found).is_ok());
+        // 切回「没有启用的配置」总是允许的
+        assert!(validate_settings(&t.state, &found, &old).is_ok());
+    }
+
+    #[test]
+    fn rejects_bad_ports_before_saving() {
+        let t = temp_state();
+        let old = Settings::default();
+        let zero = Settings { mixed_port: 0, ..old.clone() };
+        assert!(validate_settings(&t.state, &old, &zero).is_err());
+        let duplicate = Settings { aura_port: old.controller_port, ..old.clone() };
+        assert!(validate_settings(&t.state, &old, &duplicate).is_err());
+    }
+
+    #[cfg(all(desktop, unix))]
+    #[test]
+    fn tun_requires_permission_only_when_turning_on() {
+        if core::tun_permission() {
+            return; // 以 root 运行或已授权时没有这条分支
+        }
+        let t = temp_state();
+        let off = Settings::default();
+        let on = Settings { tun_enabled: true, ..off.clone() };
+        assert!(validate_settings(&t.state, &off, &on).unwrap_err().contains("授权"));
+        // 已经是开启状态的旧配置不应该让所有设置都改不了
+        assert!(validate_settings(&t.state, &on, &on).is_ok());
+    }
+
+    #[test]
+    fn merge_patch_ignores_unknown_fields_and_rejects_wrong_types() {
+        let old = Settings::default();
+        let merged = merge_patch(&old, serde_json::json!({ "mode": "global", "notARealField": 1 })).unwrap();
+        assert_eq!(merged.mode, "global");
+        assert_eq!(merged.mixed_port, old.mixed_port);
+        assert!(merge_patch(&old, serde_json::json!({ "mixedPort": "abc" })).unwrap_err().contains("设置格式错误"));
+        assert!(merge_patch(&old, serde_json::json!({ "mixedPort": 70000 })).is_err());
+    }
+
+    #[test]
+    fn upsert_replaces_same_id_and_persists() {
+        let t = temp_state();
+        upsert_profile(&t.state, profile("p1"), "a: 1").unwrap();
+        let renamed = Profile { name: "新名字".into(), ..profile("p1") };
+        upsert_profile(&t.state, renamed, "a: 2").unwrap();
+        upsert_profile(&t.state, profile("p2"), "b: 1").unwrap();
+
+        let items = t.state.profiles.lock().unwrap().items.clone();
+        assert_eq!(items.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["p1", "p2"]);
+        assert_eq!(items[0].name, "新名字");
+        assert_eq!(fs::read_to_string(t.state.dirs.profile_file("p1")).unwrap(), "a: 2");
+        // 重新加载后数据还在
+        let reloaded = AppState::load(Dirs::new(t.root.clone()).unwrap());
+        assert_eq!(reloaded.profiles.lock().unwrap().items.len(), 2);
+    }
+
+    #[test]
+    fn fill_stats_counts_nodes_groups_and_rules() {
+        let mut p = profile("p1");
+        fill_stats(&mut p, "proxies:\n  - {name: A, type: direct}\nproxy-groups:\n  - {name: G, type: select, proxies: [A]}\nrules:\n  - MATCH,G\n");
+        assert_eq!((p.node_count, p.group_count, p.rule_count), (1, 1, 1));
+    }
 }

@@ -61,7 +61,7 @@ npm run dev               # 仅启动界面（浏览器中自动使用模拟数�
 (cd src-tauri && cargo test)        # 分享链接解析、地区识别、清洗流水线、配置生成，以及端到端测试
 npm test                            # 前端：格式化、地区识别、连接速率与规则序号定位
 node scripts/screenshot.mjs out     # 模拟数据下截取各页面（需先 npm run dev）
-npm run test:app                    # 真实应用实测，隔离运行，不改系统代理（macOS，需先 npm run core:build）
+npm run test:app                    # 真实应用实测，隔离运行，不改系统代理（macOS、Linux，需先 npm run core:build）
 ```
 
 端到端测试 `src-tauri/tests/pipeline_e2e.rs` 会启动本地订阅服务器，走完“下载 → 解析清洗 → 生成配置 → 真实内核校验与启动 → 规则模拟”的完整链路。

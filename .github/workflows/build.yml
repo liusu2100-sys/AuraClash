@@ -19,12 +19,17 @@ jobs:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
       - name: 安装 Linux 依赖
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
       - run: npm ci
       - name: Go 测试
         working-directory: core
-        run: go vet ./... && go test ./...
+        run: go vet ./... && go test -race ./...
       - name: 构建内核
         run: npm run core:build
       - name: 前端测试与类型检查
@@ -34,15 +39,80 @@ jobs:
         run: npm run build
       - name: Rust 测试（含端到端）
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
+      - name: Rust 静态检查
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: 界面自动化测试
         run: |
           npx playwright install --with-deps chromium
           (npx vite --port 1420 &) && sleep 5
           node scripts/ui-e2e.mjs
+      - name: 上传界面测试失败截图
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-e2e-failures
+          path: ui-e2e-failures/
+          if-no-files-found: ignore
+
+  # 托盘、系统代理、快捷键都有平台分支，只在 Linux 上跑测不到
+  rust-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: 构建内核
+        run: npm run core:build
+      - name: 构建前端
+        run: npm run build
+      - name: Rust 测试
+        working-directory: src-tauri
+        run: cargo test --locked
+      - name: Rust 静态检查
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+  # 真实界面 + 真实 Rust + 真实内核。Linux 单实例靠 D-Bus，要有会话总线
+  app-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 安装 Linux 依赖
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xvfb dbus-x11 lsof unzip
+      - run: npm ci
+      - name: 构建内核
+        run: npm run core:build
+      - name: 真实应用实测
+        run: dbus-run-session -- xvfb-run -a npm run test:app
 
   build:
-    needs: test
+    needs: [test, rust-desktop, app-e2e]
     if: startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
@@ -50,7 +120,7 @@ jobs:
         include:
           - platform: macos-latest
             target: aarch64-apple-darwin
-          - platform: macos-13
+          - platform: macos-15-intel
             target: x86_64-apple-darwin
           - platform: windows-latest
             target: x86_64-pc-windows-msvc

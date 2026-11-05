@@ -59,3 +59,10 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_JobObjects",
   "Win32_System_Threading",
 ] }
+
+# 界面外壳不是性能热点，优先压缩体积。panic 保持默认的 unwind，不改成 abort
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true

@@ -1,17 +1,18 @@
 // 真实应用实测：独立 identifier 编译的应用 + 真实内核 + 真实 WebView 前端 + 真实 Rust 命令。
-// 用法：npm run test:app（仅 macOS）。先用 npm run core:build 生成内核。
+// 用法：npm run test:app（macOS、Linux）。先用 npm run core:build 生成内核。
+// Linux 上要有图形环境和会话总线：dbus-run-session -- xvfb-run -a npm run test:app
 // AURA_E2E_REAL=1 时额外用当前订阅的副本走真实节点，会产生少量真实流量，测试目录结束后删除。
 // 不会改动系统代理，也不会开启 TUN。
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
-  PROJECT, FT, HOME, TMP, DATA, APP, sleep, results, sec, t, ok, eq, rejects, until, js, inv, driver, startVite, env, appPids, launch, killApp, corePid, alive,
+  PROJECT, FT, HOME, TMP, DATA, REAL_DATA, AUTOSTART, IS_MAC, RELEASE, proxySnapshot, APP, sleep, results, sec, t, ok, eq, rejects, until, js, inv, driver, startVite, env, appPids, launch, killApp, corePid, alive,
   socksNode, hub, setSub, startHub, curl, occupy, portOpen,
 } from './lib.mjs';
 
 // 单实例 socket 按 identifier 固定在 /tmp，identifier 相同时会连到正在运行的真实应用，所以要单独编译
-execFileSync('cargo', ['build', '--no-default-features'], {
+execFileSync('cargo', ['build', '--no-default-features', ...(RELEASE ? ['--release'] : [])], {
   cwd: path.join(PROJECT, 'src-tauri'),
   env: { ...process.env, TAURI_CONFIG: JSON.stringify({ identifier: 'io.github.auraclash.ft' }), CARGO_TARGET_DIR: path.join(FT, 'target') },
   stdio: ['ignore', 'ignore', 'inherit'],
@@ -23,7 +24,7 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(PROJECT, 'package.json'), '
 
 // 安全检查：绝不能碰真实数据目录
 ok(HOME.startsWith(FT) && DATA.endsWith('io.github.auraclash.ft'), '隔离目录异常');
-const proxyBefore = execFileSync('scutil', ['--proxy']).toString();
+const proxyBefore = proxySnapshot();
 fs.rmSync(HOME, { recursive: true, force: true });
 fs.rmSync(TMP, { recursive: true, force: true });
 fs.rmSync(path.join(FT, 'app.log'), { force: true });
@@ -31,7 +32,7 @@ fs.mkdirSync(path.join(DATA, 'core'), { recursive: true });
 fs.mkdirSync(TMP, { recursive: true });
 
 // 复用 GEO 数据，避免首启动下载
-const realCore = path.join(process.env.HOME, 'Library/Application Support/io.github.auraclash/core');
+const realCore = path.join(REAL_DATA, 'core');
 for (const f of ['geoip.metadb', 'geosite.dat', 'geoip.dat', 'ASN.mmdb']) {
   if (fs.existsSync(path.join(realCore, f))) fs.copyFileSync(path.join(realCore, f), path.join(DATA, 'core', f));
 }
@@ -527,7 +528,10 @@ await t('清空 Fake-IP 缓存接口', async () => {
   ok((await ctl('/cache/fakeip/flush', { method: 'POST' })).ok);
 });
 await t('TUN 未授权：开启被拒并提示去授权，开关不会显示已开启', async () => {
-  eq((await inv('get_runtime_info')).tunPermission, false);
+  const hasPermission = (await inv('get_runtime_info')).tunPermission;
+  // 容器里常以 root 运行，天然有权限。这时没有这条分支，也不能真的去开 TUN
+  if (!IS_MAC && hasPermission) return '已有权限，跳过';
+  eq(hasPermission, false);
   const m = await rejects(patch({ tunEnabled: true }), /授权/);
   eq((await settings()).tunEnabled, false);
   eq((await curl(V('/bytes/10'), { proxy: PORT })).code, 200);
@@ -907,8 +911,8 @@ await t('全局快捷键：注册、重复组合、非法组合', async () => {
   await patch({ hotkeys: {} });
   return bad;
 });
-await t('开机自启：写入与移除 LaunchAgent（隔离 HOME 内）', async () => {
-  const plist = path.join(HOME, 'Library/LaunchAgents');
+await t('开机自启：写入与移除启动项（隔离 HOME 内）', async () => {
+  const plist = AUTOSTART;
   await patch({ autoLaunch: true });
   const files = fs.existsSync(plist) ? fs.readdirSync(plist) : [];
   ok(files.length === 1, `plist: ${files}`);
@@ -988,10 +992,10 @@ await t('手动停止：节点仍可看，改设置不把内核拉起，系统�
   await sleep(2500);
   eq(await coreRunning(), false, '内核被拉了起来');
   ok(!(await portOpen(PORT)), '内核被拉了起来');
-  const before = execFileSync('scutil', ['--proxy']).toString();
+  const before = proxySnapshot();
   try {
     await patch({ systemProxy: true });
-    eq(execFileSync('scutil', ['--proxy']).toString(), before, '内核没运行时改了系统代理');
+    eq(proxySnapshot(), before, '内核没运行时改了系统代理');
   } finally {
     await patch({ systemProxy: false });
   }
@@ -1192,20 +1196,21 @@ await t('设置页：改端口通过界面保存并生效的路径（直接调�
   eq((await settings()).testUrl, 'http://ui.example.com/');
   await patch({ testUrl: 'http://www.gstatic.com/generate_204' });
 });
-await t('文档核对：顶栏 ⌘K、红绿灯留白、无 Windows 右边距', async () => {
+await t('文档核对：顶栏快捷键按平台显示、只有 macOS 留红绿灯、无 Windows 右边距', async () => {
   const r = await js(`
     const header = document.querySelector('header');
     return { text: document.body.innerText, pad: header.style.paddingRight, side: !!document.querySelector('[class*="pl-[84px]"]'), platform: window.__auraStore.getState().info.platform };`);
-  eq(r.platform, 'macos');
-  ok(r.text.includes('⌘'), '无 ⌘');
+  eq(r.platform, IS_MAC ? 'macos' : 'linux');
+  ok(r.text.includes(IS_MAC ? '⌘' : 'Ctrl'), '快捷键提示不对');
   eq(r.pad, '', '顶栏不应有 148 像素右边距');
-  ok(r.side, '侧栏没有给红绿灯留白');
+  eq(r.side, IS_MAC, '侧栏红绿灯留白不对');
 });
 await t('文档核对：设置保留 Redir/TProxy，TUN 是「授权」而不是「以管理员重启」，绕过列表逗号分隔', async () => {
   await go('settings');
   await sleep(600);
   const text = await bodyText();
-  for (const s of ['Redir', 'TProxy', '授权']) ok(text.includes(s), `缺少 ${s}`);
+  const { tunPermission } = await inv('get_runtime_info');
+  for (const s of ['Redir', 'TProxy', ...(tunPermission ? [] : ['授权'])]) ok(text.includes(s), `缺少 ${s}`);
   ok(!text.includes('以管理员重启'), '出现了 Windows 文案');
   const bypass = (await settings()).proxyBypass;
   ok(bypass.includes(',') && !bypass.includes('<local>'), bypass);
@@ -1228,7 +1233,7 @@ await t('页面长时间切换无累积错误', async () => {
 // ========== 12. 真实节点 ==========
 if (process.env.AURA_E2E_REAL === '1') {
 sec('12 真实订阅与真实节点（配置副本）');
-const realDir = path.join(process.env.HOME, 'Library/Application Support/io.github.auraclash');
+const realDir = REAL_DATA;
 const realSettings = JSON.parse(fs.readFileSync(path.join(realDir, 'settings.json'), 'utf8'));
 const realYaml = fs.readFileSync(path.join(realDir, `profiles/${realSettings.activeProfile}.yaml`), 'utf8');
 let RP, group, nodeName;
@@ -1304,7 +1309,7 @@ fs.writeFileSync(path.join(FT, 'results.json'), JSON.stringify(results, null, 1)
 const fail = results.filter((r) => !r.ok);
 for (const f of fail) console.log(`  ✗ [${f.section}] ${f.name}\n     ${f.detail.slice(0, 400)}`);
 
-await t('系统代理设置全程未被改动', () => eq(execFileSync('scutil', ['--proxy']).toString(), proxyBefore));
+await t('系统代理设置全程未被改动', () => eq(proxySnapshot(), proxyBefore));
 killApp('SIGTERM');
 await sleep(1500);
 killApp('SIGKILL');

@@ -1,8 +1,7 @@
 // 业务通用组件：国旗、节点名、延迟迷你图、流量图、解锁徽章、提示条
 
-import { useEffect, useRef } from 'react';
-import { addCollection, Icon } from '@iconify/react';
-import flags from '@iconify-json/circle-flags/icons.json';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { addCollection, Icon } from '@iconify/react/offline';
 import { CheckCircle2, Globe2, Ban, Info, XCircle, ArrowRightLeft } from 'lucide-react';
 import { cn, Tooltip } from './ui';
 import { detectRegion, specialKind, stripFlag } from '../lib/region';
@@ -10,12 +9,27 @@ import { latencyLevel } from '../lib/format';
 import { useApp } from '../store/app';
 import type { ProbeResult } from '../lib/types';
 
-addCollection(flags as Parameters<typeof addCollection>[0]);
+// 国旗数据单独分包，不占首屏。用离线版 Icon：线上版遇到本地没有的图标会向公网图标接口发请求
+let flagCodes: Set<string> | null = null;
+const flagWaiters = new Set<() => void>();
+void import('@iconify-json/circle-flags/icons.json').then(({ default: flags }) => {
+  addCollection(flags as Parameters<typeof addCollection>[0]);
+  flagCodes = new Set([...Object.keys(flags.icons), ...Object.keys(flags.aliases ?? {})]);
+  flagWaiters.forEach((notify) => notify());
+});
+const subscribeFlags = (notify: () => void) => {
+  flagWaiters.add(notify);
+  return () => void flagWaiters.delete(notify);
+};
 
-/** 矢量圆形国旗（Windows 不支持 Emoji 国旗，统一用 SVG） */
+/** 矢量圆形国旗（Windows 不支持 Emoji 国旗，统一用 SVG）。没有对应图标时显示地球 */
 export function Flag({ code, className }: { code: string | null | undefined; className?: string }) {
-  if (!code) return <Globe2 className={cn('size-4 shrink-0 text-subtle', className)} />;
-  return <Icon icon={`circle-flags:${code.toLowerCase()}`} className={cn('size-4 shrink-0', className)} />;
+  const known = useSyncExternalStore(subscribeFlags, () => flagCodes);
+  const id = code?.toLowerCase();
+  // 数据还没加载完：先占位，避免布局跳动
+  if (id && !known) return <span className={cn('inline-block size-4 shrink-0 rounded-full bg-current opacity-10', className)} />;
+  if (!id || !known?.has(id)) return <Globe2 className={cn('size-4 shrink-0 text-subtle', className)} />;
+  return <Icon icon={`circle-flags:${id}`} className={cn('size-4 shrink-0', className)} />;
 }
 
 export function NodeIcon({ name, className }: { name: string; className?: string }) {
