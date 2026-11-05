@@ -6,3 +6,4 @@ src-tauri/binaries/aura-core-*
 *.log
 .DS_Store
 *.tsbuildinfo
+ui-e2e-failures/

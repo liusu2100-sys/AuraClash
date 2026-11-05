@@ -91,10 +91,12 @@ async fn subscription_to_running_core() {
     assert!(text.contains("dialer-proxy: 🚀 前置跳板"));
 
     // 3. 叠加用户规则与覆写模块，生成运行配置
-    let mut s = Settings::default();
-    s.mixed_port = 17991;
-    s.user_rules = vec!["DOMAIN-SUFFIX,anthropic.com,🏠 落地家宽".into()];
-    s.mixins = vec!["lan-direct".into(), "block-quic".into(), "sniffer".into()];
+    let s = Settings {
+        mixed_port: 17991,
+        user_rules: vec!["DOMAIN-SUFFIX,anthropic.com,🏠 落地家宽".into()],
+        mixins: vec!["lan-direct".into(), "block-quic".into(), "sniffer".into()],
+        ..Default::default()
+    };
     let out = config::build_runtime(Some((&text, "AuraSub 聚合")), &s).unwrap();
     let home = std::env::temp_dir().join(format!("aura-e2e-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
@@ -132,6 +134,7 @@ async fn subscription_to_running_core() {
         }
     }
     let _ = child.kill();
+    let _ = child.wait();
     let _ = std::fs::remove_dir_all(&home);
     let res = res.expect("扩展 API 未就绪");
     assert_eq!(res["rule"]["index"], 0, "用户规则应排在第一位：{res}");
@@ -151,12 +154,14 @@ async fn verge_parity_config_accepted_by_core() {
         return;
     };
     let profile = "proxies:\n  - {name: A, type: socks5, server: 127.0.0.1, port: 1}\n  - {name: B, type: socks5, server: 127.0.0.1, port: 2}\nproxy-groups:\n  - {name: Proxy, type: select, proxies: [A, B, DIRECT]}\nrules:\n  - DOMAIN-SUFFIX,example.com,Proxy\n  - MATCH,DIRECT\n";
-    let mut s = auraclash_lib::settings::Settings::default();
-    s.mixins = vec![];
-    s.mixed_port = 17981;
-    s.socks_port = 17982;
-    s.http_port = 17983;
-    s.tcp_concurrent = true;
+    let mut s = auraclash_lib::settings::Settings {
+        mixins: vec![],
+        mixed_port: 17981,
+        socks_port: 17982,
+        http_port: 17983,
+        tcp_concurrent: true,
+        ..Default::default()
+    };
     s.dns.enabled = true;
     s.dns.enhanced_mode = "fake-ip".into();
     s.dns.nameserver_policy.insert("+.example.org".into(), vec!["223.5.5.5".into()]);
@@ -208,6 +213,7 @@ async fn verge_parity_config_accepted_by_core() {
     let socks_ok = std::net::TcpStream::connect("127.0.0.1:17982").is_ok();
     let http_ok = std::net::TcpStream::connect("127.0.0.1:17983").is_ok();
     let _ = child.kill();
+    let _ = child.wait();
     let _ = std::fs::remove_dir_all(&home);
 
     assert_eq!(scripted["rule"]["payload"], "scripted", "脚本插入的规则应最先命中：{scripted}");
@@ -273,7 +279,9 @@ async fn webdav_roundtrip() {
                             let xml: String = st.lock().unwrap().keys().map(|k| format!("<d:response><d:href>{k}</d:href></d:response>")).collect();
                             ("207 Multi-Status", format!("<d:multistatus><d:response><d:href>/dav/auraclash/</d:href></d:response>{xml}</d:multistatus>"))
                         }
-                        "GET" => match { let found = st.lock().unwrap().get(&path).cloned(); found } {
+                        "GET" => {
+                            let found = st.lock().unwrap().get(&path).cloned();
+                            match found {
                             Some(b) => {
                                 let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len());
                                 let mut out = header.into_bytes();
@@ -282,7 +290,8 @@ async fn webdav_roundtrip() {
                                 return;
                             }
                             None => ("404 Not Found", String::new()),
-                        },
+                            }
+                        }
                         "DELETE" => {
                             st.lock().unwrap().remove(&path);
                             ("204 No Content", String::new())

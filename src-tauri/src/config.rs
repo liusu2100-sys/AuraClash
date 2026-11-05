@@ -272,7 +272,9 @@ pub fn build_runtime_ext(profile: Option<(&str, &str)>, ext: Extends, settings: 
         }
     }
     // 依次在“订阅原文 → 订阅扩展 → 全局扩展”中认领每条规则，认领不到的视为脚本生成
-    let mut pools: Vec<(String, String, Vec<(String, Option<usize>)>)> = vec![
+    // 每项是（来源类型，来源名称，尚未认领的规则及其行号）
+    type RulePool = (String, String, Vec<(String, Option<usize>)>);
+    let mut pools: Vec<RulePool> = vec![
         ("profile".into(), profile_name.to_string(), original_rules.iter().cloned().zip(original_lines).collect()),
         ("extend".into(), "订阅扩展配置".into(), profile_added.into_iter().map(|r| (r, None)).collect()),
         ("extend".into(), "全局扩展配置".into(), global_added.into_iter().map(|r| (r, None)).collect()),
@@ -590,9 +592,7 @@ mod tests {
 
     #[test]
     fn builds_with_sources() {
-        let mut s = Settings::default();
-        s.user_rules = vec!["DOMAIN,claude.ai,Proxy".into()];
-        s.mixins = vec!["block-quic".into()];
+        let s = Settings { user_rules: vec!["DOMAIN,claude.ai,Proxy".into()], mixins: vec!["block-quic".into()], ..Default::default() };
         let out = build_runtime(Some((PROFILE, "测试")), &s).unwrap();
         let cfg = &out.config;
         assert!(cfg.get("external-controller").is_none());
@@ -612,8 +612,7 @@ mod tests {
 
     #[test]
     fn tun_forces_dns() {
-        let mut s = Settings::default();
-        s.tun_enabled = true;
+        let s = Settings { tun_enabled: true, ..Default::default() };
         let out = build_runtime(Some((PROFILE, "测试")), &s).unwrap();
         assert_eq!(out.config.get("dns").unwrap().get("enable").unwrap().as_bool(), Some(true));
         assert_eq!(out.config.get("tun").unwrap().get("enable").unwrap().as_bool(), Some(true));
@@ -676,10 +675,7 @@ proxy-groups:
 
     #[test]
     fn extends_and_sources() {
-        let mut s = Settings::default();
-        s.mixins = vec![];
-        s.socks_port = 7891;
-        s.tcp_concurrent = false;
+        let mut s = Settings { mixins: vec![], socks_port: 7891, tcp_concurrent: false, ..Default::default() };
         s.tun.mtu = 1400;
         s.tun.device = "aura0".into();
         s.dns.enabled = true;

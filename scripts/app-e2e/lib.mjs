@@ -13,8 +13,25 @@ export const PROJECT = path.resolve(path.dirname(new URL(import.meta.url).pathna
 export const FT = process.env.AURA_E2E_DIR || path.join(fs.realpathSync(os.tmpdir()), 'auraclash-app-e2e');
 export const HOME = path.join(FT, 'home');
 export const TMP = path.join(FT, 'tmp');
-export const DATA = path.join(HOME, 'Library/Application Support/io.github.auraclash.ft');
-export const APP = path.join(FT, 'target/debug/auraclash');
+export const IS_MAC = process.platform === 'darwin';
+// AURA_E2E_RELEASE=1 时测发布配置（LTO、strip）编译出的程序
+export const RELEASE = process.env.AURA_E2E_RELEASE === '1';
+const dataRoot = (home) => path.join(home, IS_MAC ? 'Library/Application Support' : '.local/share');
+export const DATA = path.join(dataRoot(HOME), 'io.github.auraclash.ft');
+/** 用户正在使用的数据目录（只读取，用于复用 GEO 数据和真实节点用例） */
+export const REAL_DATA = path.join(dataRoot(process.env.HOME), 'io.github.auraclash');
+/** 开机自启文件所在目录（隔离 HOME 内） */
+export const AUTOSTART = path.join(HOME, IS_MAC ? 'Library/LaunchAgents' : '.config/autostart');
+export const APP = path.join(FT, RELEASE ? 'target/release/auraclash' : 'target/debug/auraclash');
+/** 当前系统代理设置的快照，用来确认测试全程没有改动它 */
+export function proxySnapshot() {
+  if (IS_MAC) return execFileSync('scutil', ['--proxy']).toString();
+  try {
+    return execFileSync('gsettings', ['list-recursively', 'org.gnome.system.proxy'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+  } catch {
+    return ''; // 没有 GNOME 配置的环境（容器、CI）
+  }
+}
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // —— 结果记录 ——
@@ -165,7 +182,16 @@ export async function startVite() {
 }
 
 // —— 应用进程 ——
-export const env = () => ({ ...process.env, HOME, TMPDIR: TMP + '/', CFFIXED_USER_HOME: HOME, RUST_BACKTRACE: '1' });
+export const env = () => ({
+  ...process.env,
+  HOME,
+  TMPDIR: TMP + '/',
+  CFFIXED_USER_HOME: HOME,
+  XDG_DATA_HOME: path.join(HOME, '.local/share'),
+  XDG_CONFIG_HOME: path.join(HOME, '.config'),
+  XDG_CACHE_HOME: path.join(HOME, '.cache'),
+  RUST_BACKTRACE: '1',
+});
 export function appPids() {
   try {
     return execFileSync('pgrep', ['-f', `^${APP}`]).toString().trim().split('\n').filter(Boolean).map(Number);

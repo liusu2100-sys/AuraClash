@@ -83,6 +83,18 @@ export function matchRuleIndex(c: Connection, rules: RuleItem[]): number {
   return fallback;
 }
 
+// 国家顶级域名下常见的二级后缀，如 com.cn、co.uk、or.jp
+const SECOND_LEVEL = new Set(['com', 'net', 'org', 'edu', 'gov', 'ac', 'co', 'or', 'ne', 'go']);
+
+/** 取可注册域名。不能只留最后两段，否则 www.a.com.cn 会变成 com.cn，把所有 .com.cn 网站都分流过去 */
+export function registrableDomain(host: string): string {
+  const parts = host.split('.');
+  const tld = parts[parts.length - 1];
+  const sld = parts[parts.length - 2];
+  const keep = tld?.length === 2 && SECOND_LEVEL.has(sld) ? 3 : 2;
+  return parts.length > keep ? parts.slice(-keep).join('.') : host;
+}
+
 /** 生成“一键改写”用的规则：优先域名后缀，其次 IP，最后进程 */
 export function suggestRule(c: Connection, target: string, by: 'domain' | 'suffix' | 'process' | 'ip'): string | null {
   const host = c.metadata.host || c.metadata.sniffHost;
@@ -91,9 +103,7 @@ export function suggestRule(c: Connection, target: string, by: 'domain' | 'suffi
       return host ? `DOMAIN,${host},${target}` : null;
     case 'suffix': {
       if (!host) return null;
-      const parts = host.split('.');
-      const suffix = parts.length > 2 ? parts.slice(-2).join('.') : host;
-      return `DOMAIN-SUFFIX,${suffix},${target}`;
+      return `DOMAIN-SUFFIX,${registrableDomain(host)},${target}`;
     }
     case 'process': {
       const p = processLabel(c.metadata.process, c.metadata.processPath);
