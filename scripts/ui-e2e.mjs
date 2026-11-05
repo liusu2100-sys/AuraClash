@@ -1,5 +1,6 @@
 // 界面端到端测试（模拟数据模式）：逐项操作与 Clash Verge Rev 对齐的功能，断言结果并收集页面错误
 // 用法：先 npm run dev，再 node scripts/ui-e2e.mjs
+import { mkdirSync } from 'node:fs';
 import { chromium } from 'playwright';
 
 const base = process.env.URL || 'http://localhost:1420/?mock';
@@ -8,6 +9,8 @@ const page = await (await browser.newContext({ viewport: { width: 1360, height: 
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+// 客户端不应为了显示图标向公网发请求
+page.on('request', (r) => /iconify|simplesvg|unisvg/.test(new URL(r.url()).hostname) && errors.push(`公网图标请求：${r.url()}`));
 
 let passed = 0;
 const failed = [];
@@ -19,6 +22,9 @@ async function step(name, fn) {
   } catch (e) {
     failed.push(name);
     console.log(`✗ ${name}\n    ${String(e).split('\n')[0]}`);
+    // 失败现场留给 CI 上传
+    mkdirSync('ui-e2e-failures', { recursive: true });
+    await page.screenshot({ path: `ui-e2e-failures/${failed.length}.png` }).catch(() => {});
     await page.keyboard.press('Escape').catch(() => {});
   }
 }
@@ -36,6 +42,9 @@ await page.waitForTimeout(2000);
 // —— 概览 ——
 await step('概览：出口卡片显示出口 IP', async () => {
   await text('103.152.220.18').first().waitFor({ timeout: 4000 });
+});
+await step('国旗：图标来自本地数据', async () => {
+  await page.waitForFunction(() => document.querySelector('svg[viewBox="0 0 512 512"]'), null, { timeout: 4000 });
 });
 await step('侧栏：系统代理与 TUN 开关', async () => {
   await page.getByRole('switch', { name: 'TUN' }).first().click();
@@ -83,7 +92,7 @@ await step('订阅：扩展脚本校验失败时给出错误且不保存', async
   await page.getByRole('radio', { name: '扩展脚本 JS' }).click();
   await page.waitForTimeout(400);
   await page.locator('.cm-content').click();
-  await page.keyboard.press('Meta+a');
+  await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.type('var x = 1;');
   await page.getByRole('dialog').getByRole('button', { name: '校验并保存' }).click();
   await text('没有定义 main').first().waitFor({ timeout: 3000 });

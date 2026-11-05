@@ -77,7 +77,7 @@ node scripts/ui-e2e.mjs                         # 需要先在 1420 端口运行
 
 ## 真实应用实测
 
-`npm run test:app` 用独立 identifier 编译应用，隔离 HOME 后驱动真实界面、真实 Rust 命令和真实内核，不改系统代理、不开 TUN。脚本里的 `pgrep`、`scutil`、`unzip` 目前只在 macOS 上可用，要在 Windows 上跑需要先替换。
+`npm run test:app` 用独立 identifier 编译应用，隔离 HOME 后驱动真实界面、真实 Rust 命令和真实内核，不改系统代理、不开 TUN。目前支持 macOS 和 Linux，脚本依赖 `pgrep`、`lsof`、`unzip`，要在 Windows 上跑需要先替换。
 
 内核通过 `POST /aura/shutdown` 优雅退出（`core::stop`），Windows 上也走这条路。界面被强杀时由 Job 直接结束内核。
 
