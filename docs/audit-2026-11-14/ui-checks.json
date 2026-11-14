@@ -1,0 +1,68 @@
+[
+  {
+    "surface": "desktop",
+    "page": "dashboard",
+    "viewport": 1360,
+    "documentWidth": 1360,
+    "bodyWidth": 1360,
+    "mainWidth": 1148,
+    "mainScrollWidth": 1148,
+    "bodyTextLength": 1396,
+    "errors": []
+  },
+  {
+    "surface": "desktop",
+    "page": "profiles",
+    "viewport": 1360,
+    "documentWidth": 1360,
+    "bodyWidth": 1360,
+    "mainWidth": 1148,
+    "mainScrollWidth": 1148,
+    "bodyTextLength": 572,
+    "errors": []
+  },
+  {
+    "surface": "desktop",
+    "page": "settings",
+    "viewport": 1360,
+    "documentWidth": 1360,
+    "bodyWidth": 1360,
+    "mainWidth": 1148,
+    "mainScrollWidth": 1148,
+    "bodyTextLength": 1907,
+    "errors": []
+  },
+  {
+    "surface": "mobile",
+    "page": "dashboard",
+    "viewport": 390,
+    "documentWidth": 390,
+    "bodyWidth": 390,
+    "mainWidth": 390,
+    "mainScrollWidth": 390,
+    "bodyTextLength": 1227,
+    "errors": []
+  },
+  {
+    "surface": "mobile",
+    "page": "profiles",
+    "viewport": 390,
+    "documentWidth": 390,
+    "bodyWidth": 390,
+    "mainWidth": 390,
+    "mainScrollWidth": 390,
+    "bodyTextLength": 430,
+    "errors": []
+  },
+  {
+    "surface": "mobile",
+    "page": "settings",
+    "viewport": 390,
+    "documentWidth": 390,
+    "bodyWidth": 390,
+    "mainWidth": 390,
+    "mainScrollWidth": 390,
+    "bodyTextLength": 1750,
+    "errors": []
+  }
+]

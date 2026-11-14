@@ -351,8 +351,22 @@ func RunProbes(ctx context.Context, dial Dialer, services []string, timeout time
 
 func handleProbe(w http.ResponseWriter, r *http.Request) {
 	var req ProbeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Proxies) == 0 {
-		writeError(w, http.StatusBadRequest, "需要至少一个代理名称")
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
+	if err := decoder.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误或超过 64 KB")
+		return
+	}
+	var trailing any
+	if decoder.Decode(&trailing) != io.EOF {
+		writeError(w, http.StatusBadRequest, "请求只能包含一个 JSON 对象且不超过 64 KB")
+		return
+	}
+	if len(req.Proxies) == 0 || len(req.Proxies) > 128 || len(req.Services) > 16 {
+		writeError(w, http.StatusBadRequest, "每次需要 1~128 个代理，最多 16 个服务")
+		return
+	}
+	if req.Timeout < 0 || req.Timeout > 15000 {
+		writeError(w, http.StatusBadRequest, "探测超时必须在 0~15000 毫秒之间")
 		return
 	}
 	timeout := time.Duration(req.Timeout) * time.Millisecond
@@ -364,16 +378,35 @@ func handleProbe(w http.ResponseWriter, r *http.Request) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4) // 限制同时探测的节点数，避免触发风控
+	type job struct {
+		name  string
+		proxy C.Proxy
+	}
+	jobs := make([]job, 0, len(req.Proxies))
+	seen := make(map[string]bool, len(req.Proxies))
+	// 先完成无效名称和重复项处理，再启动协程，避免主循环与协程并发写结果。
 	for _, name := range req.Proxies {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
 		p, ok := proxies[name]
 		if !ok {
 			result[name] = []ProbeResult{{Service: "*", Status: StatusError, Detail: "代理不存在"}}
 			continue
 		}
+		jobs = append(jobs, job{name, p})
+	}
+launch:
+	for _, job := range jobs {
+		select {
+		case sem <- struct{}{}:
+		case <-r.Context().Done():
+			break launch
+		}
 		wg.Add(1)
 		go func(name string, p C.Proxy) {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
 			ctx, cancel := context.WithTimeout(r.Context(), timeout*3)
 			defer cancel()
@@ -381,8 +414,12 @@ func handleProbe(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			result[name] = res
 			mu.Unlock()
-		}(name, p)
+		}(job.name, job.proxy)
 	}
 	wg.Wait()
+	if r.Context().Err() != nil {
+		writeError(w, http.StatusRequestTimeout, "探测请求已取消")
+		return
+	}
 	writeJSON(w, http.StatusOK, result)
 }

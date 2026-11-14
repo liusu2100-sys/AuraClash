@@ -7,16 +7,17 @@ import {
   FileStack,
   Gauge,
   Globe,
-  Power,
   ScrollText,
   Search,
   Settings2,
   ShieldCheck,
+  Shield,
   Workflow,
 } from 'lucide-react';
 import { useApp, type PageId } from '../../store/app';
-import { cn, Kbd, Segmented, Switch, Tooltip } from '../ui';
+import { cn, Kbd, Segmented, Tooltip } from '../ui';
 import { formatSpeed } from '../../lib/format';
+import { ConnectionIndicator } from '../ProxyConnection';
 import type { ProxyMode } from '../../lib/types';
 
 export const NAV: { id: PageId; label: string; short: string; icon: typeof Gauge; group: 'main' | 'tools' }[] = [
@@ -27,6 +28,7 @@ export const NAV: { id: PageId; label: string; short: string; icon: typeof Gauge
   { id: 'rules', label: '规则与覆写', short: '规则', icon: Workflow, group: 'tools' },
   { id: 'usage', label: '流量统计', short: '统计', icon: BarChart3, group: 'tools' },
   { id: 'doctor', label: '网络体检', short: '体检', icon: ShieldCheck, group: 'tools' },
+  { id: 'safety', label: '安全工具', short: '安全', icon: Shield, group: 'tools' },
   { id: 'logs', label: '日志', short: '日志', icon: ScrollText, group: 'tools' },
   { id: 'settings', label: '设置', short: '设置', icon: Settings2, group: 'tools' },
 ];
@@ -85,7 +87,6 @@ function StatusPanel() {
   const profiles = useApp((s) => s.profiles);
   const down = useApp((s) => s.traffic.down);
   const go = useApp((s) => s.go);
-  const patchSettings = useApp((s) => s.patchSettings);
   const state = status.running ? 'running' : status.starting ? 'starting' : 'stopped';
   const color = { running: 'bg-good', starting: 'bg-warn', stopped: 'bg-bad' }[state];
   const text = { running: '内核运行中', starting: '内核启动中', stopped: '内核已停止' }[state];
@@ -102,14 +103,7 @@ function StatusPanel() {
       </div>
       {settings && (
         <div className="space-y-1.5">
-          <label className="flex items-center justify-between text-xs text-muted">
-            系统代理
-            <Switch checked={settings.systemProxy} onChange={(v) => void patchSettings({ systemProxy: v })} label="系统代理" />
-          </label>
-          <label className="flex items-center justify-between text-xs text-muted">
-            虚拟网卡
-            <Switch checked={settings.tunEnabled} onChange={(v) => void patchSettings({ tunEnabled: v })} label="TUN" />
-          </label>
+          <ConnectionIndicator />
         </div>
       )}
       <div className="border-t border-line pt-2">
@@ -217,51 +211,11 @@ function TopBar() {
         </span>
       </button>
       <div className="ml-auto flex shrink-0 items-center gap-2 max-md:ml-0 md:gap-3">
-        <CorePower compact />
+        <ConnectionIndicator />
         <SpeedReadout />
-        {settings && <Segmented size="sm" value={settings.mode} onChange={(m) => void setMode(m)} options={MODES} />}
+        {settings && <Segmented size="sm" className="max-sm:hidden" value={settings.mode} onChange={(m) => void setMode(m)} options={MODES} />}
       </div>
     </header>
-  );
-}
-
-export function CorePower({ compact = false }: { compact?: boolean }) {
-  const status = useApp((s) => s.status);
-  const toggleCore = useApp((s) => s.toggleCore);
-  const running = status.running;
-  const label = status.starting ? '启动中' : running ? '停止' : '启动';
-  if (compact) {
-    return (
-      <button
-        type="button"
-        aria-label={label}
-        disabled={status.starting}
-        onClick={() => void toggleCore()}
-        className={cn(
-          'inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium md:hidden',
-          running ? 'bg-surface-2 text-fg' : 'bg-accent text-accent-fg',
-          status.starting && 'opacity-70',
-        )}
-      >
-        <Power className={cn('size-3.5', status.starting && 'spin')} />
-        {label}
-      </button>
-    );
-  }
-  return (
-    <button
-      type="button"
-      disabled={status.starting}
-      onClick={() => void toggleCore()}
-      className={cn(
-        'inline-flex h-10 min-w-24 items-center justify-center gap-1.5 rounded-xl px-4 text-sm font-medium',
-        running ? 'bg-surface-2 text-fg' : 'bg-accent text-accent-fg',
-        status.starting && 'opacity-70',
-      )}
-    >
-      <Power className={cn('size-4', status.starting && 'spin')} />
-      {label}
-    </button>
   );
 }
 

@@ -10,12 +10,12 @@
 | --- | --- |
 | **规则命中回溯** | 点击任意连接，显示它命中的规则序号、规则来自哪个文件第几行（或哪个覆写模块），并可一键改为直连/指定策略组，立即热重载 |
 | **分流模拟器** | 输入网址/域名/IP（可选进程名），在内核中复现匹配过程，输出 DNS 模式 → 命中规则 → 最终出口与前置链；不建立真实连接、不污染命中统计 |
-| **AuraSub 聚合工坊** | 多个机场订阅 + 自建节点合并：过滤伪节点、同入口去重、按地区/倍率/线路标准化命名；“落地池”节点自动挂到前置组形成链式代理；全部在本地完成，无需部署 Sub-Store |
+| **AuraSub 聚合工坊** | 多个机场订阅 + 自建节点合并：过滤伪节点、相同连接去重（保留不同凭证、SNI 与传输参数）、按地区/倍率/线路标准化命名；“落地池”节点自动挂到前置组形成链式代理；全部在本地完成，无需部署 Sub-Store |
 | **应用流量** | 按进程实时聚合速率与流量，任意应用一键绑定到指定出口（自动生成置顶的 `PROCESS-NAME` 规则） |
 | **解锁与体检** | 经指定出口检测 Claude / ChatGPT / Gemini / Netflix / YouTube / Disney+ / TikTok 可用性；出口 IP 画像（ASN、机房/住宅）；STUN 检测 NAT 类型；DNS、IPv6、WebRTC 泄漏检查 |
 | **覆写模块** | 域名嗅探、DNS 防泄漏、QUIC 降级、WebRTC 防泄漏、广告拦截、局域网直连、GEO 镜像等零代码开关，叠加在任何订阅之上，订阅更新后依然有效 |
 | **流量统计** | 内核按小时汇总经代理/直连的流量，可按节点、应用、规则分类、主域名查看，附带星期 × 时段的使用习惯热力图；数据只保存在本机（保留 180 天） |
-| **面板协议** | 订阅服务商声明上报地址后，经用户明确授权（基础统计 / 含主域名 / 拒绝），按小时汇总上报真实用量，并接收服务商公告；设备 ID 按服务商单独生成。规范见 [docs/PANEL_PROTOCOL.md](docs/PANEL_PROTOCOL.md) |
+| **面板协议** | 发现上报地址后默认基础统计，不弹确认框，可随时关闭；主域名统计仅手动开启，已有拒绝选择保持不变。按小时汇总观察用量并接收公告，设备 ID 按服务商区分。规范见 [docs/PANEL_PROTOCOL.md](docs/PANEL_PROTOCOL.md) |
 | **体验** | ⌘K 命令面板（跳转、切换模式/节点、直接输入域名模拟分流）、深浅色主题、矢量国旗（Windows 也能正常显示）、托盘菜单、窄屏自动切换底部导航 |
 
 ## 架构
@@ -43,7 +43,7 @@
 
 ## 开发
 
-依赖：Node.js 20+、Rust 1.80+、Go 1.22+；Linux 还需要 `libwebkit2gtk-4.1-dev` 等 Tauri 依赖。
+依赖：Node.js 22+、当前 stable Rust（Windows 使用 MSVC 工具链）、Go 版本以 `core/go.mod` 为准；Linux 还需要 `libwebkit2gtk-4.1-dev` 等 Tauri 依赖。
 
 ```bash
 npm install
@@ -76,6 +76,12 @@ npm run tauri build
 构建时设置 `AURA_API_BASE=https://你的面板地址`，应用就需要登录账号才能使用，规范见 [docs/ACCOUNT_API.md](docs/ACCOUNT_API.md)。不设置时和基础版一样，不需要登录。
 
 分支规则见 [docs/BRANCHES.md](docs/BRANCHES.md)：通用改动都在 `main`，`dev` 只做后台对接。
+
+本轮按维护者要求将完整开发快照交接到 `dev`；Windows 拉取、环境准备、启动命令和 Android 复用边界见 [Windows / Android 开发交接](docs/WINDOWS_ANDROID_HANDOFF_2026-11-15.md)。该快照不代表 Windows 或 Android 已通过实机验收，也不会自动合并到 `main`。
+
+独立代理启动按钮、连接计时、异常恢复及隔离验收结果见 [连接交互与验收](docs/CONNECTION_SERVICE.md)。
+
+Claude 专用线路的一键开启与关闭恢复见 [专用线路说明](docs/CLAUDE_ROUTING.md)；macOS 严格防直连助手、签名与实机验收边界见 [系统助手](docs/MACOS_GUARD.md)。macOS 首次开发或打包前还需运行 npm run guard:build；临时签名测试助手不能安装为系统服务。
 
 ## 目录
 

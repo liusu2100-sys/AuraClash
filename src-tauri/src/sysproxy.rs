@@ -19,6 +19,7 @@ fn set(enable: bool, port: u16, bypass: &str) -> Result<(), String> {
 
 /// 根据设置同步系统代理状态（普通代理或 PAC 自动代理）
 pub fn apply(state: &AppState) -> Result<(), String> {
+    if crate::proxy_lease::testing(state) { return Ok(()) }
     let s = state.settings();
     let mut owned = state.sysproxy_owned.lock().unwrap();
     let pac_url = format!("http://127.0.0.1:{}/pac", crate::system::pac_port(&s));
@@ -46,6 +47,8 @@ pub fn spawn_guard(app: tauri::AppHandle) {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let state = app.state::<AppState>();
+            // Verified sessions stop on lost ownership; never fight another proxy application's settings.
+            if state.connection.lease.lock().unwrap().is_some() { continue; }
             let s = state.settings();
             if !(s.system_proxy && s.sysproxy_guard && !s.pac_enabled) || !crate::core::is_alive(&state) {
                 continue;
@@ -79,6 +82,12 @@ fn points_to_us(port: u16) -> bool {
 
 /// 退出时清理本程序设置的系统代理
 pub fn clear_if_owned(state: &AppState) {
+    match crate::proxy_lease::restore(state) {
+        Ok(true) => return,
+        Err(e) => { log::error!("恢复系统代理快照失败: {e}"); return; }
+        Ok(false) => {}
+    }
+    if crate::proxy_lease::testing(state) { return; }
     let s = state.settings();
     if *state.sysproxy_owned.lock().unwrap() || points_to_us(s.mixed_port) {
         let _ = set(false, s.mixed_port, &s.proxy_bypass);
@@ -92,5 +101,6 @@ pub fn clear_if_owned(state: &AppState) {
 
 /// 当前系统代理是否指向本程序（用于界面显示被其他软件篡改的情况）
 pub fn status(state: &AppState) -> bool {
+    if crate::proxy_lease::testing(state) { return state.settings().system_proxy }
     points_to_us(state.settings().mixed_port)
 }

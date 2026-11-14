@@ -9,6 +9,35 @@ use std::path::Path;
 
 const TOKEN_FILE: &str = "account.token";
 
+pub fn load_resources(root: &Path, key: &str) -> Result<Option<String>, String> {
+    if use_file_store() {
+        load_file(&resource_dir(root, key))
+    } else {
+        native::load(&format!("{key}|resources"))
+    }
+}
+
+pub fn save_resources(root: &Path, key: &str, value: &str) -> Result<(), String> {
+    if use_file_store() {
+        let dir = resource_dir(root, key);
+        fs::create_dir_all(&dir).map_err(|e| format!("保存设备凭据失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        }
+        save_file(&dir, value)
+    } else {
+        native::save(&format!("{key}|resources"), value)
+    }
+}
+
+fn resource_dir(root: &Path, key: &str) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    root.join(format!("managed-{digest}"))
+}
+
 /// 调试构建可以设置 AURA_TOKEN_STORE=file，隔离测试时不碰真实钥匙串。
 fn use_file_store() -> bool {
     !cfg!(any(target_os = "macos", windows)) || (cfg!(debug_assertions) && std::env::var("AURA_TOKEN_STORE").as_deref() == Ok("file"))

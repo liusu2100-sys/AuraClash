@@ -1,0 +1,70 @@
+{
+  "date": "2026-11-14",
+  "scope": "read-only backend inspection; isolated local integration",
+  "backend_current": {
+    "branch": "stage0-1-optimizations",
+    "head": "ca06be4beaddca39671799ae714896dceb8f08b8",
+    "working_tree_changes_at_inspection": 130
+  },
+  "backend_api": {
+    "branch": "aura-client-api",
+    "head": "8ba11baf131fdc057d6c7f22893a3af5cee0d52e",
+    "clean": true
+  },
+  "tests": [
+    {
+      "target": "current backend focused PHPUnit",
+      "tests": 72,
+      "assertions": 383,
+      "result": "pass"
+    },
+    {
+      "target": "API worktree ClientApiTest",
+      "tests": 20,
+      "assertions": 126,
+      "result": "pass"
+    },
+    {
+      "target": "Rust account_e2e with isolated API snapshot",
+      "tests": 1,
+      "result": "pass",
+      "seconds": 16.9
+    },
+    {
+      "target": "Rust panel_e2e with isolated current backend snapshot",
+      "tests": 1,
+      "result": "pass",
+      "seconds": 5.11
+    }
+  ],
+  "identity_reproduction": [
+    {
+      "ua": "clash.meta mihomo/1.19 AuraClash/0.2.0",
+      "backend_identity": "clash.meta|"
+    },
+    {
+      "ua": "AuraClash/0.2.0 (macos; aarch64)",
+      "backend_identity": "auraclash|"
+    },
+    {
+      "ua": "AuraClash/0.2.0 (windows; x86_64)",
+      "backend_identity": "auraclash|windows"
+    }
+  ],
+  "isolation": {
+    "env_copied": false,
+    "business_data_copied": false,
+    "fresh_sqlite": true,
+    "mail_enabled": false,
+    "telegram_enabled": false,
+    "loopback_only": true
+  },
+  "not_verified": [
+    "API port into latest backend",
+    "WebView against latest integrated backend",
+    "public deployment",
+    "real payment",
+    "remote proxy nodes",
+    "node-side revocation"
+  ]
+}

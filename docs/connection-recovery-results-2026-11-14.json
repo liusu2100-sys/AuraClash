@@ -1,0 +1,162 @@
+{
+  "systemProxy": "isolated-simulation",
+  "tun": "not-enabled",
+  "results": [
+    {
+      "section": "未登录",
+      "name": "启用账号的版本先显示登录页，主界面不出现",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "未登录",
+      "name": "登录页能读到后台配置",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "section": "未登录",
+      "name": "错误密码显示统一提示，表单留在原地",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "在表单里注册后直接进入主界面",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "密码和令牌都不进可备份的文件，令牌文件权限为 600",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "后台开通订阅后自动导入并启用",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "账号的订阅不能手动删除",
+      "ok": true,
+      "detail": "这是账号的订阅，退出登录时会自动移除"
+    },
+    {
+      "section": "注册与订阅",
+      "name": "基础统计默认启用，不弹出确认框且不默认发送域名",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "主界面只显示代理启动按钮，内核开关在设置页且不自动连接",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "大启动按钮通过真实节点验证后计时，刷新页面不重置，断开保留内核",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "真实节点检测失败时不连接、不计时，直连不算代理连接",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "慢请求中取消不会迟到变为已连接，失败节点切换保留原连接和时长",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "导入后的节点经真实内核转发本地 HTTP 请求",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "异常退出后恢复隔离快照，不自动接管网络或沿用旧计时",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "损坏恢复快照时显示异常并保留文件，不静默接管网络",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "设置页展示本设备和设备管理操作",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "托管订阅经独立凭据上报，凭据和序号不进入备份",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "设备令牌重置后重新激活并复用原名额",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "注册与订阅",
+      "name": "到期停止托管代理但保留配置，续期同步不重复占位",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "失效与断网",
+      "name": "重启应用后保持登录",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "失效与断网",
+      "name": "后台连不上：保持登录，代理不受影响",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "失效与断网",
+      "name": "改密码后令牌失效：回到登录页，但已在运行的代理不断开",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "失效与断网",
+      "name": "用新密码和邮箱重新登录，复用原来的订阅",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "退出",
+      "name": "主动退出：吊销令牌、停内核、移除订阅",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "退出",
+      "name": "页面没有报错",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "section": "退出",
+      "name": "系统代理全程未被改动",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

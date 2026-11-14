@@ -53,7 +53,8 @@ async fn subscription_to_running_core() {
     ]
     .join("\n");
     let sub_a = base64::engine::general_purpose::STANDARD.encode(links);
-    let sub_b = "proxies:\n  - {name: '🇺🇸 美国 01', type: ss, server: us.invalid, port: 8388, cipher: aes-256-gcm, password: x}\n  - {name: '香港 02 重复', type: trojan, server: hk2.invalid, port: 443, password: pw}\n".to_string();
+    // 分享链接解析会明确启用 UDP；完全重复的 YAML 夹具也必须包含相同参数。
+    let sub_b = "proxies:\n  - {name: '🇺🇸 美国 01', type: ss, server: us.invalid, port: 8388, cipher: aes-256-gcm, password: x}\n  - {name: '香港 02 重复', type: trojan, server: hk2.invalid, port: 443, password: pw, udp: true}\n".to_string();
     let port = serve(vec![
         ("/a", sub_a, "Subscription-Userinfo: upload=1073741824; download=2147483648; total=107374182400; expire=4102444800\r\nContent-Disposition: attachment; filename*=UTF-8''%E4%B8%BB%E5%8A%9B.yaml\r\nProfile-Update-Interval: 12\r\nProfile-Web-Page-Url: https://airport.example.com\r\n"),
         ("/b", sub_b, ""),

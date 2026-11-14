@@ -7,14 +7,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
-  PROJECT, FT, HOME, TMP, DATA, REAL_DATA, AUTOSTART, IS_MAC, RELEASE, proxySnapshot, APP, sleep, results, sec, t, ok, eq, rejects, until, js, inv, driver, startVite, env, appPids, launch, killApp, corePid, alive,
+  PROJECT, FT, TARGET, HOME, TMP, DATA, REAL_DATA, AUTOSTART, IS_MAC, RELEASE, proxySnapshot, APP, sleep, results, sec, t, ok, eq, rejects, until, js, inv, driver, startVite, env, appPids, launch, killApp, corePid, alive,
   socksNode, hub, setSub, startHub, curl, occupy, portOpen,
 } from './lib.mjs';
 
 // 单实例 socket 按 identifier 固定在 /tmp，identifier 相同时会连到正在运行的真实应用，所以要单独编译
 execFileSync('cargo', ['build', '--no-default-features', ...(RELEASE ? ['--release'] : [])], {
   cwd: path.join(PROJECT, 'src-tauri'),
-  env: { ...process.env, TAURI_CONFIG: JSON.stringify({ identifier: 'io.github.auraclash.ft' }), CARGO_TARGET_DIR: path.join(FT, 'target') },
+  env: { ...process.env, TAURI_CONFIG: JSON.stringify({ identifier: 'io.github.auraclash.ft' }), CARGO_TARGET_DIR: TARGET },
   stdio: ['ignore', 'ignore', 'inherit'],
 });
 
@@ -46,7 +46,8 @@ for (const f of ['geosite.dat', 'geoip.dat']) {
 let PORT = 27890;
 const CTL = 27897;
 const AURA = 27898;
-fs.writeFileSync(path.join(DATA, 'settings.json'), JSON.stringify({ mixedPort: PORT, controllerPort: CTL, auraPort: AURA, silentStart: true, autoCheckUpdate: false, closeToTray: true }));
+// Mac 隐藏 WebView 可能被系统节流；需要核对交互耗时时可显式保持测试窗口可见。
+fs.writeFileSync(path.join(DATA, 'settings.json'), JSON.stringify({ mixedPort: PORT, controllerPort: CTL, auraPort: AURA, silentStart: process.env.AURA_E2E_VISIBLE !== '1', autoCheckUpdate: false, closeToTray: true }));
 
 const A = await socksNode('A');
 const B = await socksNode('B');
@@ -771,10 +772,11 @@ await t('预览：过滤、去重、失败来源单独报告', async () => {
   const r = await inv('aurasub_preview', { config: aurasubCfg() });
   console.log('    预览详情', JSON.stringify(r.sources.map((x) => [x.id, x.fetched, x.filtered, x.duplicated, x.kept, x.filteredNames, x.error])));
   eq(r.filtered, 1);
-  eq(r.duplicated, 2); // b 的「香港 01 重复」与手动节点都和已有服务器相同
+  eq(r.duplicated, 1); // 只有 b 的香港节点完全相同；手动 SOCKS 明确启用 UDP，连接身份不同。
   ok(r.sources.find((s) => s.id === 'd').error, '坏来源无错误');
   ok(!r.sources.find((s) => s.id === 'e') || r.sources.find((s) => s.id === 'e').fetched === 0, '停用来源被拉取');
-  eq(r.total, 2);
+  eq(r.total, 3);
+  eq(r.sources.find((s) => s.id === 'c').kept, 1, '不同连接参数的手动节点被误删');
   return `total=${r.total}`;
 });
 await t('应用：生成配置并激活；流量信息求和；到期取最早', async () => {
@@ -1305,11 +1307,11 @@ await inv('delete_profile', { id: RP?.id }).catch(() => {});
 }
 
 // ========== 收尾 ==========
+await t('系统代理设置全程未被改动', () => eq(proxySnapshot(), proxyBefore));
 fs.writeFileSync(path.join(FT, 'results.json'), JSON.stringify(results, null, 1));
 const fail = results.filter((r) => !r.ok);
 for (const f of fail) console.log(`  ✗ [${f.section}] ${f.name}\n     ${f.detail.slice(0, 400)}`);
 
-await t('系统代理设置全程未被改动', () => eq(proxySnapshot(), proxyBefore));
 killApp('SIGTERM');
 await sleep(1500);
 killApp('SIGKILL');

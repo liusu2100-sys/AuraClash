@@ -159,6 +159,13 @@ pub fn build_runtime_ext(profile: Option<(&str, &str)>, ext: Extends, settings: 
 
     apply_chains(&mut cfg, &settings.chains, &mut notices);
 
+    // 订阅与扩展不能另开端口，否则会绕过应用的局域网共享开关和端口检查。
+    for key in ["listeners", "tunnels"] {
+        if cfg.remove(key).is_some_and(|v| !v.is_null() && v.as_sequence().map_or(true, |items| !items.is_empty())) {
+            notices.push(Notice { scope: "监听配置".into(), level: "warn".into(), message: format!("已忽略 {key}：监听端口由应用设置统一管理") });
+        }
+    }
+
     // 控制器由启动参数接管，去掉配置中的同类字段避免冲突或暴露端口
     for k in [
         "external-controller",
@@ -185,9 +192,7 @@ pub fn build_runtime_ext(profile: Option<(&str, &str)>, ext: Extends, settings: 
         }
     }
     cfg.insert("allow-lan".into(), settings.allow_lan.into());
-    if settings.allow_lan {
-        cfg.insert("bind-address".into(), "*".into());
-    }
+    cfg.insert("bind-address".into(), if settings.allow_lan { "*" } else { "127.0.0.1" }.into());
     cfg.insert("ipv6".into(), settings.ipv6.into());
     cfg.insert("mode".into(), settings.mode.clone().into());
     cfg.insert("log-level".into(), settings.log_level.clone().into());
@@ -250,6 +255,21 @@ pub fn build_runtime_ext(profile: Option<(&str, &str)>, ext: Extends, settings: 
     if !settings.ipv6 {
         if let Some(Value::Mapping(dns)) = cfg.get_mut("dns") {
             dns.insert("ipv6".into(), false.into());
+        }
+    }
+
+    // DNS 模板也可能包含 0.0.0.0，关闭共享时不能遗留一个对外开放的解析器。
+    if !settings.allow_lan {
+        if let Some(Value::Mapping(dns)) = cfg.get_mut("dns") {
+            if let Some(listen) = dns.get("listen").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let parsed = listen.parse::<std::net::SocketAddr>().ok();
+                let port = parsed.map(|a| a.port())
+                    .or_else(|| listen.strip_prefix(':').and_then(|s| s.parse::<u16>().ok()))
+                    .or_else(|| listen.strip_prefix("localhost:").and_then(|s| s.parse::<u16>().ok()))
+                    .ok_or_else(|| "DNS 监听地址无效，请使用 IP:端口".to_string())?;
+                let local = parsed.filter(|a| a.ip().is_loopback()).map(|a| a.to_string()).unwrap_or_else(|| format!("127.0.0.1:{port}"));
+                dns.insert("listen".into(), local.into());
+            }
         }
     }
 
@@ -616,6 +636,38 @@ mod tests {
         let out = build_runtime(Some((PROFILE, "测试")), &s).unwrap();
         assert_eq!(out.config.get("dns").unwrap().get("enable").unwrap().as_bool(), Some(true));
         assert_eq!(out.config.get("tun").unwrap().get("enable").unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn runtime_drops_extra_listeners_after_all_extensions() {
+        let profile = format!("{PROFILE}\nlisteners:\n  - {{name: extra, type: mixed, listen: 0.0.0.0, port: 29992}}\ntunnels:\n  - tcp/0.0.0.0:29993/1.1.1.1:53\n");
+        let ext = Extends { profile_script: "function main(c) { c.listeners = [{ name: 'script', type: 'mixed', listen: '::', port: 29994 }]; return c }", ..Default::default() };
+        for allow_lan in [false, true] {
+            let settings = Settings { allow_lan, ..Default::default() };
+            let out = build_runtime_ext(Some((&profile, "远程订阅")), ext, &settings).unwrap();
+            assert!(out.config.get("listeners").is_none());
+            assert!(out.config.get("tunnels").is_none());
+            assert_eq!(out.config.get("allow-lan").and_then(Value::as_bool), Some(allow_lan));
+            assert_eq!(out.config.get("bind-address").and_then(Value::as_str), Some(if allow_lan { "*" } else { "127.0.0.1" }));
+            assert_eq!(out.notices.iter().filter(|n| n.scope == "监听配置").count(), 2);
+        }
+    }
+
+    #[test]
+    fn private_runtime_restricts_dns_listener_including_generated_tun_dns() {
+        for listen in ["0.0.0.0:1053", "[::]:1053", ":1053", "localhost:1053"] {
+            let profile = format!("{PROFILE}\ndns:\n  enable: true\n  listen: '{listen}'\n");
+            let out = build_runtime(Some((&profile, "订阅")), &Settings::default()).unwrap();
+            assert_eq!(out.config["dns"]["listen"].as_str(), Some("127.0.0.1:1053"));
+        }
+        let out = build_runtime(None, &Settings { tun_enabled: true, ..Default::default() }).unwrap();
+        assert_eq!(out.config["dns"]["listen"].as_str(), Some("127.0.0.1:1053"));
+        let profile = format!("{PROFILE}\ndns: {{listen: '[::1]:1053'}}\n");
+        let out = build_runtime(Some((&profile, "订阅")), &Settings::default()).unwrap();
+        assert_eq!(out.config["dns"]["listen"].as_str(), Some("[::1]:1053"));
+        let profile = format!("{PROFILE}\ndns: {{listen: '0.0.0.0:1053'}}\n");
+        let out = build_runtime(Some((&profile, "订阅")), &Settings { allow_lan: true, ..Default::default() }).unwrap();
+        assert_eq!(out.config["dns"]["listen"].as_str(), Some("0.0.0.0:1053"));
     }
 
     #[test]

@@ -259,7 +259,7 @@ function RuleProviders() {
   );
 }
 
-const ORIGIN_LABEL = { user: '我的', mixin: '覆写', profile: '配置', extend: '扩展', script: '脚本' };
+const ORIGIN_LABEL = { protection: '保护', user: '我的', mixin: '覆写', profile: '配置', extend: '扩展', script: '脚本' };
 
 function ActiveRules() {
   const rules = useApp((s) => s.rules);

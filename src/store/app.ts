@@ -7,6 +7,7 @@ import type {
   AccountStatus,
   Connection,
   CoreStatus,
+  ProxyConnection,
   LiveConnection,
   LogEntry,
   ProbeResult,
@@ -19,7 +20,7 @@ import type {
   Settings,
 } from '../lib/types';
 
-export type PageId = 'dashboard' | 'proxies' | 'profiles' | 'connections' | 'rules' | 'logs' | 'doctor' | 'usage' | 'settings';
+export type PageId = 'dashboard' | 'proxies' | 'profiles' | 'connections' | 'rules' | 'logs' | 'doctor' | 'usage' | 'safety' | 'settings';
 
 export interface Toast {
   id: number;
@@ -53,8 +54,14 @@ interface AppStore {
   info: RuntimeInfo | null;
   settings: Settings | null;
   status: CoreStatus;
+  connection: ProxyConnection;
+  connectionModeBusy: boolean;
+  coreBusy: boolean;
+  proxyBusy: boolean;
+  configRevision: number;
   account: AccountStatus | null;
   page: PageId;
+  settingsFocus: 'net' | null;
   paletteOpen: boolean;
 
   proxies: Record<string, ProxyItem>;
@@ -85,12 +92,17 @@ interface AppStore {
   boot(): Promise<void>;
   setAccount(a: AccountStatus): void;
   go(page: PageId): void;
+  openNetworkSettings(): void;
   setPalette(open: boolean): void;
   toast(kind: Toast['kind'], text: string): void;
   dismiss(id: number): void;
 
   refreshProxies(): Promise<void>;
   toggleCore(): Promise<void>;
+  toggleConnection(): Promise<void>;
+  setConnectionMode(mode: Settings['connectionMode']): Promise<boolean>;
+  acceptConnection(connection: ProxyConnection): void;
+  setSystemProxy(enabled: boolean): Promise<boolean>;
   selectProxy(group: string, name: string): Promise<void>;
   testNodes(names: string[]): Promise<void>;
   testGroup(group: string): Promise<void>;
@@ -107,6 +119,8 @@ interface AppStore {
 }
 
 let streams: Unsubscribe[] = [];
+let connectionRequest = 0;
+let connectionIntent: 'connect' | 'disconnect' | null = null;
 let logStream: Unsubscribe | null = null;
 let prevConns = new Map<string, Connection>();
 let prevAt = 0;
@@ -120,7 +134,13 @@ export const useApp = create<AppStore>((set, get) => ({
   info: null,
   settings: null,
   status: { running: false, starting: true },
+  connection: { phase: 'disconnected', revision: 0, node: '', group: '', transport: 'system', elapsedSeconds: 0, latencyMs: 0 },
+  connectionModeBusy: false,
+  coreBusy: false,
+  proxyBusy: false,
+  configRevision: 0,
   page: 'dashboard',
+  settingsFocus: null,
   paletteOpen: false,
 
   proxies: {},
@@ -150,16 +170,21 @@ export const useApp = create<AppStore>((set, get) => ({
   setAccount(a) {
     set({ account: a });
   },
+  openNetworkSettings() {
+    set({ page: 'settings', settingsFocus: 'net' });
+  },
 
   async boot() {
     try {
       const b = await getBackend();
-      const [info, settings, profiles, account] = await Promise.all([b.runtimeInfo(), b.getSettings(), b.listProfiles(), b.accountStatus()]);
-      set({ backend: b, info, settings, status: info.status, profiles, account, ready: true });
+      const [info, settings, profiles, account, connection] = await Promise.all([b.runtimeInfo(), b.getSettings(), b.listProfiles(), b.accountStatus(), b.connectionStatus()]);
+      set({ backend: b, info, settings, status: info.status, profiles, account, connection, ready: true });
+      b.onEvent<ProxyConnection>('connection-changed', (value) => get().acceptConnection(value));
 
       b.onEvent<AccountStatus>('account-changed', (a) => set({ account: a }));
 
       b.onEvent<Settings>('settings-changed', (s) => set({ settings: s }));
+      b.onEvent('core-config-changed', () => set((s) => ({ configRevision: s.configRevision + 1 })));
       b.onEvent<CoreStatus>('core-status', (st) => {
         const wasRunning = get().status.running;
         set({ status: st });
@@ -228,9 +253,9 @@ export const useApp = create<AppStore>((set, get) => ({
 
   async toggleCore() {
     const b = get().backend;
-    if (!b) return;
+    if (!b || get().coreBusy || get().proxyBusy || get().status.starting) return;
     const wasRunning = get().status.running;
-    set((s) => ({ status: { ...s.status, starting: !wasRunning } }));
+    set((s) => ({ coreBusy: true, status: { ...s.status, starting: !wasRunning } }));
     try {
       const st = wasRunning ? await b.stopCore() : await b.restartCore();
       set({ status: st });
@@ -243,6 +268,58 @@ export const useApp = create<AppStore>((set, get) => ({
     } catch (e) {
       set((s) => ({ status: { ...s.status, starting: false } }));
       get().toast('error', String(e));
+    } finally {
+      set({ coreBusy: false });
+    }
+  },
+  acceptConnection(connection) {
+    if (connectionIntent === 'disconnect' && (connection.phase === 'connected' || connection.phase === 'connecting')) return;
+    if (connection.revision >= get().connection.revision) set({ connection });
+  },
+  async toggleConnection() {
+    const b = get().backend;
+    if (!b || get().connectionModeBusy || get().connection.phase === 'disconnecting') return;
+    const current = get().connection;
+    const request = ++connectionRequest;
+    const disconnect = current.phase === 'connected' || current.phase === 'connecting';
+    connectionIntent = disconnect ? 'disconnect' : 'connect';
+    set({ connection: { ...current, phase: disconnect ? 'disconnecting' : 'connecting', elapsedSeconds: disconnect ? current.elapsedSeconds : 0, error: null } });
+    try {
+      const result = await (disconnect ? b.disconnectProxy() : b.connectProxy());
+      if (request !== connectionRequest) return;
+      connectionIntent = null;
+      get().acceptConnection(result);
+      const settings = await b.getSettings().catch(() => null);
+      if (settings && request === connectionRequest) set({ settings });
+    } catch (e) {
+      if (request === connectionRequest) {
+        connectionIntent = null;
+        set((s) => ({ connection: { ...s.connection, phase: 'error', error: String(e) } }));
+      }
+    }
+  },
+  async setConnectionMode(mode) {
+    const { settings, backend, connection, connectionModeBusy, coreBusy } = get();
+    if (!settings || !backend || connectionModeBusy || coreBusy || ['connecting', 'connected', 'disconnecting'].includes(connection.phase)) return false;
+    if (mode === settings.connectionMode) return true;
+    set({ connectionModeBusy: true });
+    try {
+      return await get().patchSettings({ connectionMode: mode });
+    } finally {
+      set({ connectionModeBusy: false });
+    }
+  },
+  async setSystemProxy(enabled) {
+    if (get().coreBusy || get().proxyBusy || get().status.starting) return false;
+    if (enabled && !get().status.running) {
+      get().toast('info', '请先启动内核');
+      return false;
+    }
+    set({ proxyBusy: true });
+    try {
+      return await get().patchSettings({ systemProxy: enabled });
+    } finally {
+      set({ proxyBusy: false });
     }
   },
   async refreshProxies() {
@@ -327,12 +404,16 @@ export const useApp = create<AppStore>((set, get) => ({
     }
     set((s) => ({ probing: new Set([...s.probing, ...names]) }));
     try {
-      const res = await b.probe(names);
-      const at = Date.now();
-      const probes = { ...get().probes };
-      for (const [n, r] of Object.entries(res)) probes[n] = { at, results: r };
-      saveProbes(probes);
-      set({ probes });
+      const unique = [...new Set(names)];
+      // 与内核单次请求上限一致，大组分批检测，已完成的批次立即保留。
+      for (let i = 0; i < unique.length; i += 128) {
+        const res = await b.probe(unique.slice(i, i + 128));
+        const at = Date.now();
+        const probes = { ...get().probes };
+        for (const [n, r] of Object.entries(res)) probes[n] = { at, results: r };
+        saveProbes(probes);
+        set({ probes });
+      }
     } catch (e) {
       get().toast('error', `解锁检测失败：${e}`);
     } finally {

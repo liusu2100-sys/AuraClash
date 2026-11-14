@@ -123,19 +123,25 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
   };
 
   return (
-    <Card className={cn('group/card flex flex-col p-4', active && 'border-accent ring-2 ring-accent/15')} {...dragProps}>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+    <Card data-testid="profile-card" className={cn('group/card flex min-w-0 flex-col p-4', active && 'border-accent ring-2 ring-accent/15')} {...dragProps}>
+      <div data-testid="profile-card-header" className="flex min-w-0 items-start gap-2">
         <GripVertical className="mt-1 -ml-2 hidden size-4 shrink-0 cursor-grab text-subtle opacity-0 transition-opacity group-hover/card:opacity-100 sm:block" aria-label="拖动排序" />
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate text-[14px] font-semibold">{p.name}</span>
+          <h3 className="line-clamp-2 min-h-10 break-all text-[14px] leading-5 font-semibold" title={p.name}>{p.name.trim() || (p.managed ? '我的订阅' : '未命名订阅')}</h3>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {active && <Badge tone="accent">使用中</Badge>}
             {p.managed && <Badge>账号订阅</Badge>}
+            <Badge>{{ remote: '远程订阅', local: '本地', aura: 'AuraSub 聚合' }[p.kind]}</Badge>
           </div>
         </div>
-        <div className="flex shrink-0 items-center justify-end">
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-subtle">
+        <span>更新于 {formatRelative(p.updatedAt)}</span>
+        {p.updateMinutes > 0 && <span>· 每 {p.updateMinutes >= 60 ? `${Math.round(p.updateMinutes / 60)} 小时` : `${p.updateMinutes} 分钟`}</span>}
+      </div>
+      <div role="group" aria-label="订阅操作" className="mt-3 flex min-h-8 flex-wrap items-center justify-end gap-1 border-t border-line pt-2">
           {p.kind !== 'local' && (
-            <IconButton label="更新" onClick={() => void act('update', () => backend!.updateProfile(p.id), `「${p.name}」已更新`)}>
+            <IconButton label="更新" disabled={busy !== ''} onClick={() => void act('update', () => backend!.updateProfile(p.id), `「${p.name}」已更新`)}>
               <RefreshCw className={cn('size-3.5', busy === 'update' && 'spin')} />
             </IconButton>
           )}
@@ -174,12 +180,6 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
               <Trash2 className="size-3.5" />
             </IconButton>
           )}
-        </div>
-      </div>
-      <div className="mt-1 flex flex-wrap whitespace-nowrap items-center gap-1.5 text-[11px] text-subtle">
-        <Badge>{{ remote: '远程订阅', local: '本地', aura: 'AuraSub 聚合' }[p.kind]}</Badge>
-        <span>更新于 {formatRelative(p.updatedAt)}</span>
-        {p.updateMinutes > 0 && <span>· 每 {p.updateMinutes >= 60 ? `${Math.round(p.updateMinutes / 60)} 小时` : `${p.updateMinutes} 分钟`}</span>}
       </div>
 
       <div className="mt-4 grid grid-cols-3 gap-2 text-center">
@@ -568,7 +568,7 @@ function ProfilesTab() {
           <Empty icon={<Layers className="size-5" />} title="还没有配置" desc="导入机场订阅，或在「AuraSub 聚合工坊」中把多个订阅与自建节点合并成一份配置" />
         </Card>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] gap-4">
           {profiles.map((p) => (
             <ProfileCard
               key={p.id}
@@ -665,7 +665,7 @@ function SourceDialog({ source, open, onOpenChange, onSave }: { source: SubSourc
 
 const STEPS = [
   { icon: Filter, title: '过滤伪节点', desc: '剔除“剩余流量 / 到期 / 官网”等提示信息' },
-  { icon: Copy, title: '同入口去重', desc: '按 协议 + 服务器 + 端口 合并重复节点' },
+  { icon: Copy, title: '相同连接去重', desc: '连接参数完全相同才合并，保留不同凭证、SNI 与传输方式' },
   { icon: Wand2, title: '标准化命名', desc: '识别地区、倍率、线路，统一为 HK-01 IEPL [来源·倍率]' },
   { icon: Link2, title: '链式挂载', desc: '落地池节点注入 dialer-proxy，自动生成地区组与分流规则' },
 ];
@@ -846,7 +846,7 @@ function AuraSubTab() {
               {(
                 [
                   ['rename', '标准化重命名'],
-                  ['dedupe', '同入口去重'],
+                  ['dedupe', '相同连接去重'],
                   ['regionGroups', '生成地区自动测速组'],
                 ] as const
               ).map(([k, label]) => (

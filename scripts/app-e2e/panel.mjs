@@ -24,6 +24,20 @@ hub.routes['/report'] = (req, res, send) => {
 };
 const usageOf = (aura) => async (q = {}) => (await aura(`/aura/usage?${new URLSearchParams({ from: Math.floor(Date.now() / 1000) - 86400, ...q })}`)).json();
 
+// 只修改隔离 HOME 中的测试数据，构造已跨过授权小时的历史夹具，避免等待真实整点。
+async function useHistoricalConsent(id) {
+  killApp('SIGTERM');
+  await sleep(1500);
+  const file = path.join(DATA, 'profiles.json');
+  const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const profile = index.items.find((p) => p.id === id);
+  profile.panel.consentedAt = Math.floor(Date.now() / 3600000) * 3600 - 1;
+  profile.panel.cursor = 0;
+  fs.writeFileSync(file, JSON.stringify(index));
+  await launch();
+  await until(async () => (await inv('get_runtime_info')).status.running, 40000);
+}
+
 export async function traffic({ T, V, H, A, B, MB, PORT, P1, P2, VERSION, yaml, aura, patch, select, delta, settle, settings }) {
 const usage = usageOf(aura);
 panelHeaders = (url = T('/report?t=tok'), interval = '300') => ({ 'Aura-Report': url, 'Aura-Report-Interval': interval });
@@ -131,24 +145,26 @@ await t('统计文件只包含聚合数据，不含完整 URL/路径', async () 
 sec('5 面板协议（隐私与健壮性）');
 const link = async (id = PP.id) => (await inv('list_profiles')).find((p) => p.id === id).panel;
 hub.panel.reports.length = 0;
-await t('发现：响应头存在时建立关联，初始为待选择，不发任何上报', async () => {
+await t('发现：默认基础统计，启用前和当前小时的统计不补报', async () => {
   setSub('/sub/panel', yaml(), panelHeaders());
   PP = await inv('import_profile', { url: T('/sub/panel'), name: '面板订阅', allowInsecure: false });
-  eq(PP.panel.consent, '');
+  eq(PP.panel.consent, 'basic');
+  ok(PP.panel.consentedAt > 0);
   eq(PP.panel.interval, 300);
   eq(PP.panel.host, '127.0.0.1');
   await inv('activate_profile', { id: PP.id });
   await select('Sel', 'A');
   await curl(V(`/bytes/${MB}?delay=500`), { proxy: PORT });
   await sleep(500);
-  eq(hub.panel.reports.length, 0, '未授权就发送了数据');
-  await rejects(inv('report_panel', { id: PP.id }), /未授权/);
-  eq(hub.panel.reports.length, 0);
+  await inv('report_panel', { id: PP.id });
+  eq(hub.panel.reports.at(-1).body.level, 'basic');
+  eq(hub.panel.reports.at(-1).body.hours, []);
+  hub.panel.reports.length = 0;
 });
 await t('订阅请求带 X-Aura-Device（32 位十六进制）与 X-Aura-Client', async () => {
   const r = hub.subReqs.findLast((x) => x.path === '/sub/panel').headers;
   ok(/^[0-9a-f]{32}$/.test(r['x-aura-device']), r['x-aura-device']);
-  eq(r['x-aura-client'], `AuraClash/${VERSION} (macos; aarch64)`);
+  eq(r['x-aura-client'], `AuraClash/${VERSION} Platform/macos (macos; aarch64) mihomo/1.19`);
 });
 await t('切换订阅时统计标签跟随', async () => {
   await inv('activate_profile', { id: P2.id });
@@ -163,11 +179,11 @@ await t('拒绝授权：不上报，手动上报也被拒', async () => {
   eq(hub.panel.reports.length, 0);
 });
 await t('非法授权级别被拒', () => rejects(inv('set_panel_consent', { id: PP.id, level: 'all' }), /无效/));
-await t('授权前的流量不上报（游标从授权所在小时起算）', async () => {
+await t('未授权时不推进游标', async () => {
   const l = await link();
   ok(l.cursor === 0, `cursor=${l.cursor}`);
 });
-await t('basic 授权：立即上报；结构正确；无主域名；含节点/分类/应用', async () => {
+await t('basic 首次授权：立即确认通道，但不发送授权所在小时的历史统计', async () => {
   await curl(V(`/bytes/${MB}?delay=500`), { proxy: PORT });
   await settle();
   hub.panel.body = { ok: true, accepted: 1, interval: 120, notices: [{ id: 'n1', title: '公告', body: '内容', level: 'warn', url: 'javascript:alert(1)', createdAt: 1 }, { id: '', title: '无 id' }] };
@@ -180,17 +196,27 @@ await t('basic 授权：立即上报；结构正确；无主域名；含节点/�
   eq(r.body.device.id, r.headers['x-aura-device']);
   eq(r.url, '/report?t=tok');
   const h = r.body.hours;
-  ok(h.length >= 1, '无小时数据');
-  const last = h.at(-1);
-  ok(last.h % 3600 === 0);
-  ok(last.total.down >= MB, `total ${last.total.down}`);
-  ok(last.node.A, JSON.stringify(Object.keys(last.node)));
-  ok(!('domain' in last), '基础级别包含了主域名');
+  eq(h, [], '授权前同小时的数据被发送');
   ok(!r.raw.includes('example.com'), '基础级别载荷中出现域名');
   eq(p.panel.interval, 120, '响应 interval 未生效');
   eq(p.panel.notices.length, 1);
   eq(p.panel.notices[0].url, '', '非 http(s) 公告链接未被清除');
   return `${h.length} 小时，${r.raw.length} 字节`;
+});
+await t('历史 basic 授权：跨过授权小时后包含节点/分类/应用，不含主域名', async () => {
+  await useHistoricalConsent(PP.id);
+  await select('Sel', 'A');
+  await curl(V(`/bytes/${MB}?delay=500`), { proxy: PORT });
+  await settle();
+  hub.panel.reports.length = 0;
+  await inv('report_panel', { id: PP.id });
+  const r = hub.panel.reports.at(-1);
+  ok(r.body.hours.length >= 1, '历史授权没有导出有效统计');
+  const last = r.body.hours.at(-1);
+  ok(last.h % 3600 === 0);
+  ok(last.total.down >= MB, `total ${last.total.down}`);
+  ok(last.node.A && Object.keys(last.app).length && Object.keys(last.cat).length, '缺节点/应用/分类');
+  ok(!('domain' in last), '基础级别包含了主域名');
 });
 await t('直连与拦截流量绝不上报；不含具体网址、IP', async () => {
   hub.panel.reports.length = 0;
@@ -237,6 +263,13 @@ await t('full 授权：附带主域名（eTLD+1），不含子域名与路径', 
   await curl(V(`/bytes/${MB}?delay=500`), { proxy: PORT });
   await settle();
   await inv('set_panel_consent', { id: PP.id, level: 'full' });
+  eq(hub.panel.reports.at(-1).body.hours, [], '提升到 full 后补报了先前的域名');
+  await useHistoricalConsent(PP.id);
+  await select('Sel', 'A');
+  await curl(V(`/bytes/${MB}?delay=500`), { proxy: PORT });
+  await settle();
+  hub.panel.reports.length = 0;
+  await inv('report_panel', { id: PP.id });
   const r = hub.panel.reports.at(-1);
   eq(r.body.level, 'full');
   const last = r.body.hours.at(-1);
@@ -245,7 +278,7 @@ await t('full 授权：附带主域名（eTLD+1），不含子域名与路径', 
 });
 await t('降级与撤回：basic 不再带域名；denied 后后台与手动都不再发送', async () => {
   await inv('set_panel_consent', { id: PP.id, level: 'basic' });
-  ok(!('domain' in hub.panel.reports.at(-1).body.hours.at(-1)), '降级后仍含域名');
+  eq(hub.panel.reports.at(-1).body.hours, [], '更改授权后仍发送同小时数据');
   hub.panel.reports.length = 0;
   await inv('set_panel_consent', { id: PP.id, level: 'denied' });
   await rejects(inv('report_panel', { id: PP.id }), /未授权/);
@@ -253,9 +286,10 @@ await t('降级与撤回：basic 不再带域名；denied 后后台与手动都�
   await inv('set_panel_consent', { id: PP.id, level: 'basic' });
 });
 await t('重新授权：撤回期间的流量不补报', async () => {
-  // 同一小时内无法从数据上区分，只验证 consentedAt 被刷新
   const l = await link();
   ok(l.consentedAt > 0 && Math.abs(l.consentedAt - Date.now() / 1000) < 120, `consentedAt=${l.consentedAt}`);
+  await inv('report_panel', { id: PP.id });
+  eq(hub.panel.reports.at(-1).body.hours, [], '重新授权后补报了撤回期间的数据');
 });
 for (const code of [401, 403, 404, 410]) {
   await t(`HTTP ${code}：暂停上报并提示；更新订阅后恢复`, async () => {
@@ -331,15 +365,17 @@ await t('https 上报地址可发现；间隔下限 60', async () => {
   eq([p.panel.host, p.panel.interval], ['panel.example.com', 60]);
   await inv('delete_profile', { id: p.id });
 });
-await t('上报地址换主机：视为新面板，重新征求授权', async () => {
+await t('上报地址换主机：使用新的基础统计默认值，不继承 full', async () => {
   setSub('/sub/panel', yaml(), panelHeaders(`http://localhost:${H}/report?t=tok`));
   const u = await inv('update_profile', { id: PP.id });
-  eq([u.panel.host, u.panel.consent], ['localhost', '']);
+  eq([u.panel.host, u.panel.consent], ['localhost', 'basic']);
+  ok(u.panel.consentedAt > 0 && u.panel.cursor === 0);
   hub.panel.reports.length = 0;
-  await rejects(inv('report_panel', { id: PP.id }), /未授权/);
+  await inv('report_panel', { id: PP.id });
+  eq(hub.panel.reports.at(-1).body.level, 'basic');
   setSub('/sub/panel', yaml(), panelHeaders());
   const b = await inv('update_profile', { id: PP.id });
-  eq(b.panel.consent, '');
+  eq(b.panel.consent, 'basic');
   await inv('set_panel_consent', { id: PP.id, level: 'basic' });
 });
 await t('响应头消失：解除关联，停止上报', async () => {
@@ -349,7 +385,7 @@ await t('响应头消失：解除关联，停止上报', async () => {
   await rejects(inv('report_panel', { id: PP.id }), /不支持/);
   setSub('/sub/panel', yaml(), panelHeaders());
   const b = await inv('update_profile', { id: PP.id });
-  eq(b.panel.consent, '', '解除后重新关联应重新授权');
+  eq(b.panel.consent, 'basic', '重新关联只开启基础统计');
   await inv('set_panel_consent', { id: PP.id, level: 'basic' });
 });
 await t('设备 ID：同一面板稳定，不同面板主机不同', async () => {
@@ -446,21 +482,22 @@ await t('并发下载统计：10 路并发 50MB 与节点侧一致（±3%）', a
 
 export async function ui({ T, V, MB, PORT, P1, yaml, select, settle, go, bodyText, clickText, aura }) {
 const usage = usageOf(aura);
-await t('订阅的待选择授权：启动时弹出对话框，界面授权后真实上报', async () => {
+await t('统计默认基础且不弹窗，仍能从卡片手动改为 full', async () => {
   setSub('/sub/ui', yaml(), panelHeaders());
   const p = await inv('import_profile', { url: T('/sub/ui'), name: '界面授权', allowInsecure: false });
   await js(`await window.__auraStore.getState().refreshProfiles?.()`).catch(() => {});
   await sleep(800);
-  const text = await until(async () => {
-    const t = await bodyText();
-    return t.includes('订阅服务商请求使用统计') ? t : null;
-  }, 6000, '未弹出授权对话框');
+  eq(p.panel.consent, 'basic');
+  eq(await js(`return !!document.querySelector('[role="dialog"]')`), false);
+  await go('profiles');
+  await js(`const card = [...document.querySelectorAll('[data-testid="profile-card"]')].find(c => c.innerText.includes('界面授权')); [...card.querySelectorAll('button')].find(b => b.textContent.trim() === '更改').click();`);
+  const text = await until(async () => { const text = await bodyText(); return text.includes('用量统计设置') ? text : null; }, 6000, '未打开统计设置');
   ok(text.includes('始终不会发送') && text.includes('界面授权'));
   hub.panel.reports.length = 0;
   await inv('activate_profile', { id: p.id });
   await js(`const r=[...document.querySelectorAll('input[type=radio][name=consent]')]; r[1].click();`);
   await sleep(100);
-  await clickText('确定');
+  await clickText('保存');
   await until(() => hub.panel.reports.length >= 1, 6000, '未发出上报');
   eq(hub.panel.reports.at(-1).body.level, 'full');
   const l = (await inv('list_profiles')).find((x) => x.id === p.id).panel;

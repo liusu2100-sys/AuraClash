@@ -1,5 +1,7 @@
 # 账号接口
 
+2026-11-14：当前客户端已增加协议 2 的安装激活与独立拉取/上报凭据。下文原接口示例保留作旧版背景，不能用于部署新版后端。新版接入见 [Netboard 接入](NETBOARD_INTEGRATION_2026-11-14.md)。
+
 AuraClash 在客户端内直接注册、登录，并自动导入账号的订阅。后台实现是 netboard 的 `aura-client-api` 分支，开启方式是 `CLIENT_API_ENABLED=1`。
 
 ## 启用

@@ -1,17 +1,19 @@
 // 概览：出口状态、实时流量、进程流量、快捷开关、策略组速览
 
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
-import { ArrowDown, ArrowUp, ChevronRight, Link2, Pin, Radar, RefreshCw, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, Link2, Pin, Radar, RefreshCw, Shield, Zap } from 'lucide-react';
 import { useApp } from '../store/app';
-import { CorePower } from '../components/layout/Shell';
+import { ProxyConnectionPanel } from '../components/ProxyConnection';
 import { Badge, Button, Card, CardHeader, cn, Empty, LatencyPill, Progress, Segmented, Tooltip } from '../components/ui';
 import { ChainPath, Flag, NodeName, Sparkline, TrafficChart, UnlockBadges } from '../components/common';
 import { daysUntil, isBuiltinOutbound, formatBytes, formatRelative, formatSpeed, latestDelay, splitBytes } from '../lib/format';
 import { aggregateByProcess } from '../lib/analytics';
-import { dialerChain, mainGroup, orderedGroups, PROTOCOL_LABEL, resolveChain, useProxyFocus } from '../lib/proxies';
-import type { IPInfo, ProxyMode } from '../lib/types';
+import { dialerChain, mainGroup, orderedGroups, PROTOCOL_LABEL, proxyRouteKey, resolveChain, useProxyFocus } from '../lib/proxies';
+import { useExitIp } from '../lib/useExitIp';
+import type { ProxyMode } from '../lib/types';
 import { PanelNotices } from '../components/panel';
+import { ProtectionSummary } from '../components/ProtectionSummary';
 
 function ExitCard() {
   const proxies = useApp((s) => s.proxies);
@@ -20,8 +22,11 @@ function ExitCard() {
   const probes = useApp((s) => s.probes);
   const testing = useApp((s) => s.testing);
   const probing = useApp((s) => s.probing);
+  const mode = useApp((s) => s.settings?.mode);
+  const connectedGroup = useApp((s) => s.connection.phase === 'connected' ? s.connection.group : '');
+  const connectedNode = useApp((s) => s.connection.node);
   const { testNodes, probe, go } = useApp.getState();
-  const group = mainGroup(proxies);
+  const group = connectedGroup.startsWith('__AURA_CLAUDE_') ? proxies[connectedGroup] : mode === 'global' ? proxies.GLOBAL : mode === 'direct' ? proxies.DIRECT : mainGroup(proxies);
   const chain = group ? resolveChain(proxies, group.name) : [];
   const leaf = chain[chain.length - 1];
   const node = leaf ? proxies[leaf] : undefined;
@@ -60,7 +65,7 @@ function ExitCard() {
       <div className="flex flex-1 flex-col justify-between gap-4 px-4 pb-4">
         <div>
           <div className="flex items-center gap-3">
-            <NodeName name={leaf} className="text-[19px] font-semibold tracking-tight" iconClass="size-6" />
+            <NodeName name={connectedGroup.startsWith('__AURA_CLAUDE_') ? connectedNode : leaf} className="text-[19px] font-semibold tracking-tight" iconClass="size-6" />
             <LatencyPill ms={delay} testing={testing.has(leaf)} />
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -95,31 +100,15 @@ function ExitCard() {
   );
 }
 
-/** 出口 IP：经主策略组查询，结果缓存 10 分钟 */
-let ipCache: { group: string; at: number; info: IPInfo } | null = null;
+/** 出口 IP 随节点、前置链、运行模式和配置版本重新查询。 */
 function ExitIp({ group }: { group: string }) {
   const backend = useApp((s) => s.backend);
   const running = useApp((s) => s.status.running);
-  const [info, setInfo] = useState<IPInfo | null>(ipCache?.group === group ? ipCache.info : null);
-  const [loading, setLoading] = useState(false);
-  const load = async (force = false) => {
-    if (!backend || !running) return;
-    if (!force && ipCache && ipCache.group === group && Date.now() - ipCache.at < 600_000) return setInfo(ipCache.info);
-    setLoading(true);
-    try {
-      const i = await backend.ipInfo(group);
-      ipCache = { group, at: Date.now(), info: i };
-      setInfo(i);
-    } catch {
-      setInfo(null);
-    } finally {
-      setLoading(false);
-    }
-  };
-  useEffect(() => {
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [group, running]);
+  const proxies = useApp((s) => s.proxies);
+  const configRevision = useApp((s) => s.configRevision);
+  const mode = useApp((s) => s.settings?.mode);
+  const route = JSON.stringify([proxyRouteKey(proxies, group), configRevision, mode]);
+  const { info, loading, refresh } = useExitIp(backend, running, group, route);
   return (
     <div className="flex items-center gap-2 text-xs">
       <span className="w-10 shrink-0 text-subtle">IP</span>
@@ -135,7 +124,7 @@ function ExitIp({ group }: { group: string }) {
       ) : (
         <span className="text-subtle">{loading ? '查询中…' : running ? '暂无' : '内核未启动'}</span>
       )}
-      <button aria-label="刷新出口 IP" onClick={() => void load(true)} className="ml-auto rounded p-0.5 text-subtle hover:text-fg">
+      <button aria-label="刷新出口 IP" onClick={refresh} className="ml-auto rounded p-0.5 text-subtle hover:text-fg">
         <RefreshCw className={cn('size-3', loading && 'spin')} />
       </button>
     </div>
@@ -338,7 +327,7 @@ function ControlCard() {
 
   return (
     <Card className="col-span-12 flex flex-col lg:col-span-5">
-      <CardHeader title="控制中心" />
+      <CardHeader title="控制中心" actions={<Button size="xs" variant="ghost" icon={<Shield className="size-3.5" />} onClick={() => go('safety')}>安全工具</Button>} />
       <div className="space-y-1 px-4">
         <div className="flex items-center justify-between py-1.5">
           <span className="text-[13px]">代理模式</span>
@@ -423,26 +412,12 @@ function GroupQuickList() {
 }
 
 
-function StartBar() {
-  const status = useApp((s) => s.status);
-  const running = status.running;
-  const hint = status.starting ? '正在启动内核' : running ? '流量可以经过内核转发' : status.error || '点启动后，系统代理或虚拟网卡才会生效';
-  return (
-    <Card className="col-span-12 flex items-center justify-between gap-3 px-4 py-3">
-      <div className="min-w-0">
-        <div className="text-[14px] font-semibold">{running ? '内核运行中' : status.starting ? '正在启动' : '内核已停止'}</div>
-        <div className="mt-0.5 truncate text-xs text-subtle">{hint}</div>
-      </div>
-      <CorePower />
-    </Card>
-  );
-}
-
 export function Dashboard() {
   return (
     <div className="grid grid-cols-12 gap-4">
       <PanelNotices className="col-span-12" />
-      <StartBar />
+      <ProxyConnectionPanel />
+      <ProtectionSummary />
       <ExitCard />
       <TrafficCard />
       <ProcessCard />

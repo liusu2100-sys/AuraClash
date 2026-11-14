@@ -1,11 +1,15 @@
 // 数据源抽象：Tauri 真实后端与浏览器模拟后端实现同一接口
 
 import type {
+  ProtectionStatus,
+  GuardStatus,
   AccountConfig,
+  AccountDevice,
   AccountStatus,
   AuraSubConfig,
   ConnectionsSnapshot,
   CoreStatus,
+  ProxyConnection,
   IPInfo,
   NetInterface,
   Notice,
@@ -39,6 +43,18 @@ export interface Backend {
   getSettings(): Promise<Settings>;
   patchSettings(patch: Partial<Settings>): Promise<Settings>;
   coreStatus(): Promise<CoreStatus>;
+  connectionStatus(): Promise<ProxyConnection>;
+  protectionStatus(): Promise<ProtectionStatus>;
+  protectionCandidates(): Promise<string[]>;
+  enableProtection(node: string, strict: boolean, resetConnections?: boolean): Promise<ProtectionStatus>;
+  disableStrictProtection(): Promise<ProtectionStatus>;
+  guardServiceStatus(): Promise<GuardStatus>;
+  installGuardService(): Promise<GuardStatus>;
+  recoverGuardService(): Promise<GuardStatus>;
+  uninstallGuardService(): Promise<GuardStatus>;
+  disableProtection(): Promise<ProtectionStatus>;
+  connectProxy(): Promise<ProxyConnection>;
+  disconnectProxy(): Promise<ProxyConnection>;
   restartCore(): Promise<CoreStatus>;
   stopCore(): Promise<CoreStatus>;
   coreLog(): Promise<string>;
@@ -88,13 +104,17 @@ export interface Backend {
   accountRegister(username: string, password: string, email: string, inviteCode: string): Promise<AccountStatus>;
   accountForgot(account: string): Promise<string>;
   accountRefresh(): Promise<AccountStatus>;
+  accountDevices(): Promise<{ devices: AccountDevice[] }>;
+  accountActivate(): Promise<AccountStatus>;
+  accountNetworkGrant(): Promise<AccountStatus>;
+  accountRevokeDevice(id: string): Promise<AccountStatus>;
   accountLogout(): Promise<AccountStatus>;
   accountDismissNotice(id: string): Promise<AccountStatus>;
   setPanelConsent(id: string, level: Exclude<PanelConsent, ''>): Promise<Profile>;
   reportPanel(id: string): Promise<Profile>;
   dismissPanelNotice(id: string, noticeId: string): Promise<void>;
   onEvent<T>(
-    name: 'account-changed' | 'settings-changed' | 'core-status' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice',
+    name: 'guard-changed' | 'protection-changed' | 'connection-changed' | 'account-changed' | 'settings-changed' | 'core-status' | 'core-config-changed' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice',
     cb: (payload: T) => void,
   ): Unsubscribe;
 

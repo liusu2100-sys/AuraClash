@@ -1,8 +1,12 @@
 // 模拟后端：浏览器中或未启动内核时，提供与真实 API 结构一致的动态数据
 
 import type { Backend, Unsubscribe } from './backend';
+import { mainGroup, resolveChain } from './proxies';
 import type {
+  ProtectionStatus,
+  GuardStatus,
   AccountStatus,
+  ProxyConnection,
   AuraSubConfig,
   Connection,
   LogEntry,
@@ -224,6 +228,8 @@ export function createMockBackend(): Backend {
       loggedIn: true,
       lastError: null,
       me: {
+        operatorId: 'mock-operator',
+        device: { id: 'mock-device', installationId: 'mock-installation', status: 'active', used: 1, limit: 2, reserved: 0, credentialVersion: 1 },
         member: { id: 'm1', username: name, email: `${name.replace(/@.*/, '')}@example.com`, emailVerified: true },
         subscription: { status: 'active', url: 'https://sub.example.com/s.php?t=mock', expiresAt: now() + 86400 * 30, plan: { id: 'p1', name: '标准版' } },
         entitlements: { ads: false },
@@ -247,7 +253,8 @@ export function createMockBackend(): Backend {
     secret: 'mock-secret',
     tunEnabled: false,
     tunStack: 'mixed',
-    systemProxy: true,
+    systemProxy: false,
+    connectionMode: 'system',
     proxyBypass: '127.0.0.1,192.168.0.0/16,10.0.0.0/8,localhost,*.local',
     activeProfile: 'aurasub',
     mixins: ['sniffer', 'lan-direct', 'geo-mirror', 'dns-guard'],
@@ -315,6 +322,13 @@ export function createMockBackend(): Backend {
     chains: [],
   };
   const extendFiles: Record<string, string> = {};
+  let connection: ProxyConnection = { phase: 'disconnected', revision: 0, node: '', group: '', transport: 'system', elapsedSeconds: 0, latencyMs: 0 };
+  let connectedAt = 0;
+  const connectionView = (): ProxyConnection => ({ ...connection, elapsedSeconds: connection.phase === 'connected' ? Math.floor((Date.now() - connectedAt) / 1000) : connection.elapsedSeconds });
+  const publishConnection = () => { emit('connection-changed', connectionView()); };
+  const startClock = (revision: number) => {
+    const timer = setInterval(() => { if (connection.phase !== 'connected' || connection.revision !== revision) clearInterval(timer); else publishConnection(); }, 1000);
+  };
   const P = { updateMinutes: 0, updateVia: '' as const, allowInsecure: false, userAgent: '', homeUrl: '' };
   let profiles: Profile[] = [
     { ...P, id: 'aurasub', name: 'AuraSub 聚合', kind: 'aura', url: '', updatedAt: now() - 480, nodeCount: 14, groupCount: 16, ruleCount: 15, userinfo: { upload: 21e9, download: 318e9, total: 1100e9, expire: now() + 86400 * 23 } },
@@ -322,7 +336,7 @@ export function createMockBackend(): Backend {
     {
       ...P, id: 'p2', name: '备用按量 BGP', kind: 'remote', url: 'https://backup.example.net/s.php?t=abc', updatedAt: now() - 86400 * 2, nodeCount: 24, groupCount: 9, ruleCount: 512, userinfo: { upload: 2e9, download: 18e9, total: 200e9, expire: 0 }, lastError: null,
       panel: {
-        reportUrl: 'https://backup.example.net/aura_report.php?t=abc', host: 'backup.example.net', interval: 300, consent: '', consentedAt: 0, cursor: 0, lastReportAt: 0, nextAt: 0, lastError: null, paused: false, dismissed: [],
+        reportUrl: 'https://backup.example.net/aura_report.php?t=abc', host: 'backup.example.net', interval: 300, consent: 'basic', consentedAt: now(), cursor: 0, lastReportAt: 0, nextAt: 0, lastError: null, paused: false, dismissed: [],
         notices: [{ id: 'n1', title: '十一月线路维护', body: '11 月 2 日凌晨 2:00–4:00 日本线路升级，期间自动切换到备用节点。', level: 'info', url: '', createdAt: now() - 3600 }],
       },
     },
@@ -477,6 +491,12 @@ export function createMockBackend(): Backend {
     };
   };
 
+  let guard: GuardStatus = { installed: false, available: false, armed: false, blocked: false, phase: 'not-installed', transaction: null, error: null, canInstall: true };
+  let protection: ProtectionStatus = { enabled: false, phase: 'disabled', node: null, ip: null, verifiedAt: null, expiresAt: null, rulesLoaded: false, proxyConnected: false, strictAvailable: false, strictEnabled: false, systemGuardVerified: false, strictReason: '模拟系统助手尚未安装', error: null };
+  let routingPreviousMode = settings.mode;
+  let routingOwnedConnection: number | null = null;
+  const protectionView = (): ProtectionStatus => ({ ...protection, strictAvailable: guard.available, systemGuardVerified: guard.armed && !guard.blocked && guard.phase === 'armed', strictReason: guard.available ? '模拟系统助手就绪 · 全机公网范围' : '模拟系统助手尚未安装', proxyConnected: connection.phase === 'connected', phase: protection.strictEnabled && (!guard.armed || guard.blocked) ? 'blocked' : protection.enabled && protection.phase !== 'blocked' && protection.phase !== 'recovery-needed' ? connection.phase === 'connected' ? 'active' : 'configured' : protection.phase });
+  const publishProtection = () => emit('protection-changed', protectionView());
   const backend: Backend = {
     kind: 'mock',
     runtimeInfo: async () => ({
@@ -493,18 +513,122 @@ export function createMockBackend(): Backend {
     }),
     getSettings: async () => settings,
     patchSettings: async (patch) => {
+      if (protection.enabled && patch.mode && patch.mode !== 'rule') throw new Error('PROTECTION_ACTIVE: 请先关闭并恢复 Claude 专用线路');
       await sleep(120);
       settings = { ...settings, ...patch };
       emit('settings-changed', settings);
       return settings;
     },
     coreStatus: async () => ({ running: true, starting: false, version: 'v1.19.33' }),
+    connectionStatus: async () => connectionView(),
+    protectionStatus: async () => protectionView(),
+    protectionCandidates: async () => NODES.filter(n => !n.dialer).map(n => n.name),
+    enableProtection: async (node, strict, resetConnections) => {
+      if (strict || protection.strictEnabled) {
+        if (!guard.available) throw new Error('GUARD_UNAVAILABLE');
+        if (!protection.enabled || !resetConnections && !protection.strictEnabled) throw new Error('STRICT_CONSENT_REQUIRED');
+        if (settings.connectionMode !== 'tun' || connection.phase !== 'connected') throw new Error('TUN_REQUIRED: 严格模式需要虚拟网卡已连接');
+        await sleep(300);
+        protection = { ...protection, strictEnabled: true };
+        guard = { ...guard, armed: true, blocked: false, phase: 'armed', transaction: 'mock-guard-transaction' };
+        emit('guard-changed', guard); publishProtection();
+        return protectionView();
+      }
+      await sleep(350);
+      if (!NODES.some(n => n.name === node && !n.dialer && n.name.includes('US-'))) throw new Error('COUNTRY_MISMATCH: 未获得一致的美国出口证据');
+      if (!protection.enabled) routingPreviousMode = settings.mode;
+      const at = Math.floor(Date.now() / 1000);
+      protection = { ...protection, enabled: true, phase: 'configured', node, ip: '8.8.8.8', verifiedAt: at, expiresAt: at + 3600, rulesLoaded: true, error: null };
+      settings = { ...settings, mode: 'rule' };
+      emit('settings-changed', settings);
+      if (connection.phase !== 'connected') {
+        const current = await backend.connectProxy();
+        if (current.phase === 'connected') routingOwnedConnection = current.revision;
+      }
+      publishProtection();
+      return protectionView();
+    },
+    disableProtection: async () => {
+      if (!protection.enabled) return protectionView();
+      if (protection.strictEnabled) await backend.disableStrictProtection();
+      await sleep(200);
+      if (routingOwnedConnection === connection.revision && connection.phase === 'connected') await backend.disconnectProxy();
+      routingOwnedConnection = null;
+      if (settings.mode === 'rule') settings = { ...settings, mode: routingPreviousMode };
+      protection = { ...protection, enabled: false, phase: 'disabled', node: null, ip: null, verifiedAt: null, expiresAt: null, rulesLoaded: false, error: null };
+      emit('settings-changed', settings); publishProtection();
+      return protectionView();
+    },
+    disableStrictProtection: async () => {
+      if (!guard.available) throw new Error('GUARD_RECOVERY_REQUIRED');
+      await sleep(200);
+      protection = { ...protection, strictEnabled: false };
+      guard = { ...guard, armed: false, blocked: false, phase: 'idle', transaction: null };
+      emit('guard-changed', guard); publishProtection();
+      return protectionView();
+    },
+    guardServiceStatus: async () => guard,
+    installGuardService: async () => {
+      await sleep(200); guard = { ...guard, installed: true, available: true, phase: 'idle' };
+      emit('guard-changed', guard); publishProtection(); return guard;
+    },
+    recoverGuardService: async () => {
+      guard = { ...guard, armed: false, blocked: false, phase: 'idle', transaction: null };
+      await backend.disableProtection();
+      emit('guard-changed', guard); publishProtection(); return guard;
+    },
+    uninstallGuardService: async () => {
+      if (guard.armed || protection.strictEnabled) throw new Error('RELEASE_BEFORE_UNINSTALL');
+      guard = { ...guard, installed: false, available: false, phase: 'not-installed' };
+      emit('guard-changed', guard); publishProtection(); return guard;
+    },
+    connectProxy: async () => {
+      const revision = connection.revision + 1;
+      connection = { ...connection, phase: 'connecting', revision, elapsedSeconds: 0, error: null };
+      publishConnection();
+      await sleep(800);
+      if (connection.revision !== revision) return connectionView();
+      if (settings.mode === 'direct') {
+        connection = { ...connection, phase: 'error', error: '当前为直连模式，请先切换为规则或全局模式' };
+      } else {
+        const selected = settings.mode === 'global' ? proxies.GLOBAL : mainGroup(proxies);
+        const chain = selected ? resolveChain(proxies, selected.name) : [];
+        const node = chain.at(-1) ?? '';
+        if (!node || ['DIRECT', 'REJECT'].includes(node)) {
+          connection = { ...connection, phase: 'error', error: '当前出口不是可用代理节点', elapsedSeconds: 0 };
+          publishConnection();
+          return connectionView();
+        }
+        connection = { ...connection, phase: 'connected', transport: settings.connectionMode, node, group: selected?.name ?? '', latencyMs: 28 };
+        connectedAt = Date.now();
+        settings = { ...settings, systemProxy: settings.connectionMode === 'system', tunEnabled: settings.connectionMode === 'tun' };
+        emit('settings-changed', settings);
+        startClock(revision);
+      }
+      publishConnection();
+      return connectionView();
+    },
+    disconnectProxy: async () => {
+      connection = { ...connectionView(), phase: 'disconnecting', revision: connection.revision + 1 };
+      publishConnection();
+      await sleep(200);
+      settings = { ...settings, systemProxy: false, tunEnabled: false };
+      connection = { ...connection, phase: 'disconnected', elapsedSeconds: 0, error: null };
+      emit('settings-changed', settings);
+      publishConnection();
+      return connectionView();
+    },
     restartCore: async () => {
       await sleep(600);
       return { running: true, starting: false, version: 'v1.19.33' };
     },
     stopCore: async () => {
       await sleep(200);
+      connection = { ...connectionView(), phase: 'error', revision: connection.revision + 1, error: '内核已停止，请重新连接' };
+      connectedAt = 0;
+      settings = { ...settings, systemProxy: false, tunEnabled: false };
+      publishConnection();
+      emit('settings-changed', settings);
       return { running: false, starting: false };
     },
     coreLog: async () => 'time="2026-10-28T09:12:01+08:00" level=info msg="Start initial configuration in progress"\ntime="2026-10-28T09:12:01+08:00" level=info msg="Initial configuration complete, total time: 38ms"\ntime="2026-10-28T09:12:01+08:00" level=info msg="RESTful API listening at: 127.0.0.1:19097"\ntime="2026-10-28T09:12:01+08:00" level=info msg="Mixed(http+socks) proxy listening at: 127.0.0.1:7899"',
@@ -610,6 +734,10 @@ export function createMockBackend(): Backend {
       return '如果账号存在且绑定了邮箱，我们已发送重置邮件。';
     },
     accountRefresh: async () => account,
+    accountDevices: async () => ({ devices: account.loggedIn ? [{ id: 'mock-installation', deviceId: 'mock-device', status: 'active', createdAt: now(), lastSeenAt: now() }] : [] }),
+    accountActivate: async () => account,
+    accountNetworkGrant: async () => account,
+    accountRevokeDevice: async () => { account = { ...account, loggedIn: false, me: null }; emit('account-changed', account); return account; },
     accountLogout: async () => {
       account = { enabled: account.enabled, loggedIn: false, me: null, dismissed: [], offline: false };
       emit('account-changed', account);

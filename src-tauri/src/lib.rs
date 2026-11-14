@@ -3,6 +3,10 @@
 pub mod account;
 pub mod aurasub;
 pub mod commands;
+pub mod connection;
+pub mod protection;
+pub mod guard;
+pub mod proxy_lease;
 pub mod config;
 #[cfg(desktop)]
 pub mod hotkeys;
@@ -99,6 +103,7 @@ pub fn run() {
             let root = app.path().app_data_dir()?;
             let dirs = Dirs::new(root)?;
             app.manage(AppState::load(dirs));
+            connection::init(app.handle());
             #[cfg(not(desktop))]
             {
                 let state = app.state::<AppState>();
@@ -128,6 +133,7 @@ pub fn run() {
                 system::spawn_pac_server(app.handle().clone());
                 sysproxy::spawn_guard(app.handle().clone());
                 commands::spawn_core_monitor(app.handle().clone());
+                protection::spawn_monitor(app.handle().clone());
             }
 
             let state = app.state::<AppState>();
@@ -152,6 +158,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::Focused(true) = event {
+                account::refresh_on_focus(window.app_handle());
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let s = window.app_handle().state::<AppState>().settings();
                 if s.close_to_tray {
@@ -165,12 +174,28 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            connection::connection_status,
+            protection::protection_status,
+            guard::guard_service_status,
+            guard::install_guard_service,
+            guard::recover_guard_service,
+            guard::uninstall_guard_service,
+            protection::protection_candidates,
+            protection::enable_protection,
+            protection::disable_protection,
+            protection::strict::disable_strict_protection,
+            connection::connect_proxy,
+            connection::disconnect_proxy,
             account::account_status,
             account::account_config,
             account::account_login,
             account::account_register,
             account::account_forgot,
             account::account_refresh,
+            account::account_devices,
+            account::account_activate,
+            account::account_network_grant,
+            account::account_revoke_device,
             account::account_logout,
             account::account_dismiss_notice,
             commands::set_panel_consent,

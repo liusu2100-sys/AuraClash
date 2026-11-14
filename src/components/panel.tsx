@@ -49,12 +49,12 @@ export function ConsentDialog({ profile, open, onOpenChange }: { profile: Profil
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="订阅服务商请求使用统计"
-      desc={<>「{profile.name}」的服务商（{link.host}）希望接收这台设备的用量统计，用于核算真实流量与改善线路。</>}
+      title="用量统计设置"
+      desc={<>「{profile.name}」 · {link.host}</>}
       footer={
         <>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>稍后决定</Button>
-          <Button variant="primary" loading={busy} onClick={submit}>确定</Button>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button>
+          <Button variant="primary" loading={busy} onClick={submit}>保存</Button>
         </>
       }
     >
@@ -75,18 +75,10 @@ export function ConsentDialog({ profile, open, onOpenChange }: { profile: Profil
       <div className="mt-3 rounded-xl bg-surface-2 p-3 text-xs leading-relaxed text-muted">
         <div className="mb-1 flex items-center gap-1.5 font-medium text-fg"><ShieldCheck className="size-3.5 text-good" />始终不会发送</div>
         具体网址与页面内容、目标 IP、直连与被拦截的流量、其他订阅的流量、本机文件与账号信息。
-        <div className="mt-1.5">只上报授权之后、经该订阅节点的流量；设备 ID 按服务商单独生成，不同服务商之间无法关联。随时可在订阅卡片或「流量统计」中更改。</div>
+        <div className="mt-1.5">从授权后的下一个整点开始上报经该订阅节点的流量，本小时不补报。更改授权级别后重新起算；设备 ID 按服务商单独生成。随时可在订阅卡片或「流量统计」中更改。</div>
       </div>
     </Dialog>
   );
-}
-
-/** 启动后对第一个未决定的订阅弹出一次授权说明 */
-export function PanelConsentPrompt() {
-  const profiles = useApp((s) => s.profiles);
-  const [asked, setAsked] = useState<string[]>([]);
-  const pending = profiles.find((p) => p.panel && p.panel.consent === '' && !asked.includes(p.id)) ?? null;
-  return <ConsentDialog profile={pending} open={!!pending} onOpenChange={(v) => !v && pending && setAsked((a) => [...a, pending.id])} />;
 }
 
 /** 订阅卡片上的上报状态行 */
@@ -114,10 +106,11 @@ export function PanelStatus({ profile, onManage }: { profile: Profile; onManage:
       <span>用量上报</span>
       <Badge tone={link.consent === '' ? 'warn' : reporting ? 'good' : 'neutral'}>{link.paused ? '已暂停' : CONSENT_LABEL[link.consent]}</Badge>
       {reporting && <span>{link.lastReportAt ? `上次 ${formatRelative(link.lastReportAt)}` : '等待首次上报'}</span>}
-      {link.lastError && <span className="text-bad" title={link.lastError}>· {link.lastError.slice(0, 40)}</span>}
-      <span className="flex-1" />
-      {reporting && <Button size="xs" variant="ghost" loading={busy} onClick={reportNow}>立即上报</Button>}
-      <Button size="xs" variant="ghost" onClick={onManage}>{link.consent === '' ? '去选择' : '更改'}</Button>
+      {link.lastError && <span className="basis-full break-all text-bad" title={link.lastError}>· {link.lastError.slice(0, 40)}</span>}
+      <div className="flex basis-full flex-wrap items-center justify-end gap-1.5">
+        {reporting && <Button size="xs" variant="ghost" loading={busy} onClick={reportNow}>立即上报</Button>}
+        <Button size="xs" variant="ghost" onClick={onManage}>{link.consent === '' ? '去选择' : '更改'}</Button>
+      </div>
     </div>
   );
 }

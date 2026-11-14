@@ -35,6 +35,8 @@ pub struct Profile {
     pub panel: Option<crate::panel::PanelLink>,
     /// 账号自动导入的订阅：由账号管理，用户不能删除，退出登录时移除
     pub managed: bool,
+    pub etag: String,
+    pub account_revision: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -60,6 +62,8 @@ pub fn stats(text: &str) -> (usize, usize, usize) {
 }
 
 pub struct Fetched {
+    pub not_modified: bool,
+    pub etag: Option<String>,
     pub body: String,
     pub userinfo: Option<UserInfo>,
     pub filename: Option<String>,
@@ -70,8 +74,11 @@ pub struct Fetched {
     pub panel: Option<crate::panel::Discovered>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct FetchOptions {
+    /// Only supplied by the native account layer for an exact same-origin resource.
+    pub auth_token: Option<String>,
+    pub etag: String,
     pub user_agent: String,
     pub allow_insecure: bool,
     /// auto / direct / proxy
@@ -83,6 +90,8 @@ pub struct FetchOptions {
 impl FetchOptions {
     pub fn for_profile(p: &Profile, global_ua: &str) -> Self {
         FetchOptions {
+            auth_token: None,
+            etag: p.etag.clone(),
             user_agent: if p.user_agent.trim().is_empty() { global_ua.trim().to_string() } else { p.user_agent.trim().to_string() },
             allow_insecure: p.allow_insecure,
             via: p.update_via.clone(),
@@ -116,6 +125,9 @@ fn client(proxy_port: Option<u16>, opts: &FetchOptions) -> Result<reqwest::Clien
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
         .no_proxy();
+    if opts.auth_token.is_some() {
+        b = b.redirect(reqwest::redirect::Policy::none());
+    }
     // 允许无效证书时 reqwest 自己换成不校验的验证器，不会碰到平台校验器。
     #[cfg(target_os = "android")]
     if !opts.allow_insecure {
@@ -158,13 +170,23 @@ pub async fn fetch_opts(url: &str, proxy_port: Option<u16>, opts: &FetchOptions)
 
 async fn fetch_with(url: &str, proxy_port: Option<u16>, opts: &FetchOptions) -> Result<Fetched, String> {
     let mut req = client(proxy_port, opts)?.get(url);
+    if let Some(token) = &opts.auth_token {
+        req = req.bearer_auth(token);
+    }
+    if !opts.etag.is_empty() {
+        req = req.header("If-None-Match", &opts.etag);
+    }
     if let Some(id) = &opts.device_id {
         req = req.header("X-Aura-Device", id).header("X-Aura-Client", crate::panel::client_header());
     }
     let resp = req.send().await.map_err(|e| describe_reqwest(&e))?;
     let status = resp.status();
-    if !status.is_success() {
-        return Err(format!("服务器返回 HTTP {}", status.as_u16()));
+    if !status.is_success() && status.as_u16() != 304 {
+        let value: serde_json::Value = resp.json().await.unwrap_or_default();
+        return Err(format!("{}: {}（HTTP {}）", value["code"].as_str().unwrap_or("subscription_failed"), value["message"].as_str().unwrap_or("订阅更新失败"), status.as_u16()));
+    }
+    if opts.auth_token.is_some() && resp.headers().get("X-Netboard-Status").and_then(|v| v.to_str().ok()) != Some("active") {
+        return Err("托管订阅状态无效，请刷新账号后重试".into());
     }
     let header = |k: &str| resp.headers().get(k).and_then(|v| v.to_str().ok()).map(String::from);
     let userinfo = header("subscription-userinfo").and_then(|h| aurasub::parse_userinfo(&h));
@@ -172,8 +194,9 @@ async fn fetch_with(url: &str, proxy_port: Option<u16>, opts: &FetchOptions) -> 
     let update_hours = header("profile-update-interval").and_then(|h| h.trim().parse::<f64>().ok()).filter(|h| *h > 0.0).map(|h| h.ceil() as u32);
     let home_url = header("profile-web-page-url").filter(|u| u.starts_with("http"));
     let panel = crate::panel::discover(header("aura-report"), header("aura-report-interval"));
+    let etag = header("etag");
     let body = resp.text().await.map_err(|e| describe_reqwest(&e))?;
-    Ok(Fetched { body, userinfo, filename, update_hours, home_url, panel })
+    Ok(Fetched { body, userinfo, filename, update_hours, home_url, panel, etag, not_modified: status.as_u16() == 304 })
 }
 
 fn describe_reqwest(e: &reqwest::Error) -> String {

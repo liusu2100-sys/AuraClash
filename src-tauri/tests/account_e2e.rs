@@ -82,6 +82,8 @@ async fn register_login_and_fetch_subscription() {
             .env("ALLOW_PRIVATE_UPSTREAMS", "1")
             .env("GEOIP_ENABLED", "0")
             .env("CLIENT_API_ENABLED", "1")
+            .env("CLIENT_DEVICE_ACTIVATION_ENABLED", "1")
+            .env("CLIENT_USAGE_REPORT_ENABLED", "1")
             .env("NETBOARD_LOG_DIR", home.join("nb-logs"));
     };
     for args in [vec!["bin/migrate.php"], vec!["bin/update.php", "--no-alerts"]] {
@@ -145,15 +147,26 @@ async fn register_login_and_fetch_subscription() {
     let me = client.me(&second.token).await.unwrap();
     assert_eq!(me.subscription.status, "active");
     assert!(!me.entitlements.ads);
-    let sub_url = me.subscription.url.clone().unwrap();
-    assert_eq!(sub_url, format!("{base}/s.php?t={sub_token}"));
+    assert!(me.subscription.url.is_none(), "读取账号不能隐式占用设备名额");
+    let pull = format!("nbp_{}", "a".repeat(64));
+    let report = format!("nbr_{}", "b".repeat(64));
+    let activated = client.activate(&second.token, &pull, &report, false).await.unwrap();
+    let sub_url = activated.subscription.url.clone().unwrap();
+    assert!(sub_url.starts_with(&format!("{base}/api/v1/subscription.php?i=")));
+    assert!(!sub_url.contains(&sub_token));
+    assert_eq!(client.activate(&second.token, &pull, &report, false).await.unwrap().subscription.url.as_ref(), Some(&sub_url));
 
     // 客户端用这个地址拉订阅：接口和订阅同一主机，设备 ID 一致，后台识别成同一台设备
     assert_eq!(panel::derive_device_id("e2e-secret", &sub_url), device);
-    let opts = profiles::FetchOptions { device_id: Some(device.clone()), ..Default::default() };
+    let opts = profiles::FetchOptions { device_id: Some(device.clone()), auth_token: Some(pull.clone()), user_agent: panel::client_header(), ..Default::default() };
     let fetched = profiles::fetch_opts(&sub_url, None, &opts).await.unwrap();
     assert!(profiles::normalize_profile(&fetched.body).unwrap().contains("香港 01"));
     assert!(fetched.panel.is_some(), "托管订阅同样走面板协议发现");
+    let cached = profiles::FetchOptions { etag: fetched.etag.clone().unwrap(), ..opts.clone() };
+    assert!(profiles::fetch_opts(&sub_url, None, &cached).await.unwrap().not_modified);
+    let wrong = profiles::FetchOptions { auth_token: Some(report.clone()), ..opts.clone() };
+    assert!(profiles::fetch_opts(&sub_url, None, &wrong).await.is_err());
+    assert_eq!(client.devices(&second.token).await.unwrap()["devices"].as_array().unwrap().len(), 1);
 
     // 退出：令牌立即失效，再退一次也只是收到失效错误
     client.logout(&second.token).await.unwrap();

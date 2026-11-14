@@ -16,13 +16,15 @@ export const TMP = path.join(FT, 'tmp');
 export const IS_MAC = process.platform === 'darwin';
 // AURA_E2E_RELEASE=1 时测发布配置（LTO、strip）编译出的程序
 export const RELEASE = process.env.AURA_E2E_RELEASE === '1';
+/** 可显式复用已有构建缓存，数据目录和应用 identifier 仍保持隔离。勿与其他 Cargo 构建并行。 */
+export const TARGET = path.resolve(process.env.AURA_E2E_TARGET_DIR || path.join(FT, 'target'));
 const dataRoot = (home) => path.join(home, IS_MAC ? 'Library/Application Support' : '.local/share');
 export const DATA = path.join(dataRoot(HOME), 'io.github.auraclash.ft');
 /** 用户正在使用的数据目录（只读取，用于复用 GEO 数据和真实节点用例） */
 export const REAL_DATA = path.join(dataRoot(process.env.HOME), 'io.github.auraclash');
 /** 开机自启文件所在目录（隔离 HOME 内） */
 export const AUTOSTART = path.join(HOME, IS_MAC ? 'Library/LaunchAgents' : '.config/autostart');
-export const APP = path.join(FT, RELEASE ? 'target/release/auraclash' : 'target/debug/auraclash');
+export const APP = path.join(TARGET, RELEASE ? 'release/auraclash' : 'debug/auraclash');
 /** 当前系统代理设置的快照，用来确认测试全程没有改动它 */
 export function proxySnapshot() {
   if (IS_MAC) return execFileSync('scutil', ['--proxy']).toString();
@@ -176,7 +178,7 @@ export async function startVite() {
       });
     },
   };
-  const server = await createServer({ configFile: path.join(PROJECT, 'vite.config.ts'), root: PROJECT, cacheDir: path.join(FT, 'vitecache'), plugins: [plugin], logLevel: 'error' });
+  const server = await createServer({ configFile: path.join(PROJECT, 'vite.config.ts'), root: PROJECT, cacheDir: path.join(FT, 'vitecache'), server: { port: Number(process.env.AURA_E2E_PORT || 1420) }, plugins: [plugin], logLevel: 'error' });
   await server.listen();
   return server;
 }

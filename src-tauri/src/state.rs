@@ -68,6 +68,9 @@ pub struct CoreStatus {
 }
 
 pub struct AppState {
+    pub guard: crate::guard::GuardRuntime,
+    pub protection: crate::protection::ProtectionRuntime,
+    pub connection: crate::connection::ConnectionRuntime,
     pub dirs: Dirs,
     pub settings: Mutex<Settings>,
     pub profiles: Mutex<ProfileIndex>,
@@ -85,6 +88,8 @@ pub struct AppState {
     pub op_lock: tokio::sync::Mutex<()>,
     /// 本进程是否设置过系统代理（退出时只清理自己设置的）
     pub sysproxy_owned: Mutex<bool>,
+    /// 撤回或调整授权时唤醒上报任务，取消仍在读取/发送的旧授权请求。
+    pub panel_consent_changed: tokio::sync::watch::Sender<u64>,
 }
 
 impl AppState {
@@ -94,9 +99,29 @@ impl AppState {
             s.secret = settings::random_secret();
             let _ = settings::save_json(&dirs.settings_file(), &s);
         }
-        let profiles: ProfileIndex = load_json(&dirs.profiles_file());
+        let mut profiles: ProfileIndex = load_json(&dirs.profiles_file());
+        let now = crate::profiles::now();
+        let mut defaults_changed = false;
+        for profile in &mut profiles.items {
+            if let Some(link) = &mut profile.panel {
+                defaults_changed |= link.apply_default_consent(now);
+            }
+        }
+        if defaults_changed {
+            if let Err(e) = settings::save_json(&dirs.profiles_file(), &profiles) {
+                log::warn!("保存默认基础统计设置失败: {e}");
+            }
+        }
         let aurasub: AuraSubConfig = load_json(&dirs.aurasub_file());
+        let protection = crate::protection::ProtectionRuntime::load(&dirs.root);
+        if protection.enabled() && s.mode != "rule" {
+            s.mode = "rule".into();
+            let _ = settings::save_json(&dirs.settings_file(), &s);
+        }
         AppState {
+            guard: crate::guard::GuardRuntime::default(),
+            protection,
+            connection: crate::connection::ConnectionRuntime::default(),
             dirs,
             settings: Mutex::new(s),
             profiles: Mutex::new(profiles),
@@ -109,6 +134,7 @@ impl AppState {
             status: Mutex::new(CoreStatus::default()),
             op_lock: tokio::sync::Mutex::new(()),
             sysproxy_owned: Mutex::new(false),
+            panel_consent_changed: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -117,6 +143,7 @@ impl AppState {
     }
 
     pub fn save_settings(&self, s: Settings) -> Result<(), String> {
+        crate::protection::validate_mode(&self.protection.record(), &s.mode)?;
         settings::save_json(&self.dirs.settings_file(), &s)?;
         *self.settings.lock().unwrap() = s;
         Ok(())
@@ -135,5 +162,36 @@ impl AppState {
     pub fn save_aurasub(&self) -> Result<(), String> {
         let cfg = self.aurasub.lock().unwrap().clone();
         settings::save_json(&self.dirs.aurasub_file(), &cfg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panel::{consent, PanelLink};
+    use crate::profiles::Profile;
+
+    #[test]
+    fn pending_statistics_defaults_are_persisted_once_without_overriding_choices() {
+        let root = std::env::temp_dir().join(format!("aura-default-stats-{}", uuid::Uuid::new_v4().simple()));
+        let dirs = Dirs::new(root.clone()).unwrap();
+        let index = ProfileIndex { items: [consent::PENDING, consent::DENIED, consent::FULL].iter().enumerate().map(|(i, level)| Profile {
+            id: i.to_string(), panel: Some(PanelLink { consent: (*level).into(), consented_at: if i == 0 { 0 } else { 42 }, ..Default::default() }), ..Default::default()
+        }).collect() };
+        settings::save_json(&dirs.profiles_file(), &index).unwrap();
+        let state = AppState::load(dirs);
+        let profiles = state.profiles.lock().unwrap().clone();
+        assert_eq!(profiles.items[0].panel.as_ref().unwrap().consent, consent::BASIC);
+        let granted_at = profiles.items[0].panel.as_ref().unwrap().consented_at;
+        assert!(granted_at > 0);
+        assert_eq!(profiles.items[1], index.items[1]);
+        assert_eq!(profiles.items[2], index.items[2]);
+        drop(state);
+        let state = AppState::load(Dirs::new(root.clone()).unwrap());
+        assert_eq!(state.profiles.lock().unwrap().items, profiles.items);
+        let persisted: ProfileIndex = settings::load_json(&state.dirs.profiles_file());
+        assert_eq!(persisted.items[0].panel.as_ref().unwrap().consented_at, granted_at);
+        drop(state);
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -54,6 +54,12 @@ fn http() -> reqwest::Client {
 
 /// 构建运行配置；override_ext 用于在保存前预演某个扩展文件的新内容。
 pub fn build(state: &AppState, override_ext: Option<(&str, &str, &str)>) -> Result<config::BuildOutput, String> {
+    let mut out = build_unprotected(state, override_ext)?;
+    crate::protection::overlay(&mut out, &state.protection.record(), &state.settings().active_profile, &crate::protection::network_identity(), crate::profiles::now())?;
+    Ok(out)
+}
+
+pub fn build_unprotected(state: &AppState, override_ext: Option<(&str, &str, &str)>) -> Result<config::BuildOutput, String> {
     let settings = state.settings();
     let active = settings.active_profile.clone();
     let profile = active.as_ref().and_then(|id| {
@@ -76,6 +82,7 @@ pub fn build(state: &AppState, override_ext: Option<(&str, &str, &str)>) -> Resu
 
 /// 构建并写入运行配置，返回配置路径。
 pub fn write_runtime(state: &AppState) -> Result<PathBuf, String> {
+    state.protection.runtime_verified.store(false, std::sync::atomic::Ordering::SeqCst);
     let out = build(state, None)?;
     let text = serde_yaml::to_string(&serde_yaml::Value::Mapping(out.config)).map_err(|e| e.to_string())?;
     let path = state.dirs.runtime_config();
@@ -325,6 +332,7 @@ async fn spawn_and_wait(state: &AppState) -> Result<String, String> {
         if let Ok(resp) = client.get(&url).bearer_auth(&s.secret).timeout(Duration::from_millis(800)).send().await {
             if resp.status().is_success() {
                 let v: serde_json::Value = resp.json().await.unwrap_or_default();
+                crate::protection::confirm_runtime(state).await?;
                 return Ok(v.get("version").and_then(|v| v.as_str()).unwrap_or("unknown").to_string());
             }
         }
@@ -360,6 +368,7 @@ pub async fn reload(state: &AppState) -> Result<CoreStatus, String> {
         return Err(format!("配置被内核拒绝：{msg}"));
     }
     crate::panel::sync_usage_tag(state).await;
+    crate::protection::confirm_runtime(state).await?;
     Ok(set_status(state, |st| st.error = None))
 }
 

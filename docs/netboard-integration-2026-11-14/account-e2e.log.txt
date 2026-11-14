@@ -1,0 +1,10 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.65s
+     Running tests/account_e2e.rs (target/debug/deps/account_e2e-6858c26954b4c8e4)
+
+running 1 test
+test register_login_and_fetch_subscription ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.90s

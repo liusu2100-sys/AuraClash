@@ -39,6 +39,19 @@ export function dialerChain(proxies: Record<string, ProxyItem>, node: string): s
   return resolveChain(proxies, d);
 }
 
+/** 当前出口及所有前置跳的身份，用于出口查询失效；不受测速历史刷新影响。 */
+export function proxyRouteKey(proxies: Record<string, ProxyItem>, name: string): string {
+  const seen = new Set<string>();
+  const visit = (current: string, depth: number): unknown => {
+    if (seen.has(current) || depth >= 32) return current;
+    seen.add(current);
+    const p = proxies[current];
+    return [current, p?.type, p?.['provider-name'], p?.now ? visit(p.now, depth + 1) : null,
+      p?.['dialer-proxy'] ? visit(p['dialer-proxy'], depth + 1) : null];
+  };
+  return JSON.stringify(visit(name, 0));
+}
+
 export function mainGroup(proxies: Record<string, ProxyItem>): ProxyItem | undefined {
   const groups = orderedGroups(proxies).filter((g) => g.type === 'Selector');
   return groups.find((g) => /节点选择|Proxy|PROXY|代理|🚀/.test(g.name)) ?? groups[0];

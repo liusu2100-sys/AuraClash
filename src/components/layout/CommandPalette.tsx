@@ -88,13 +88,13 @@ export function CommandPalette() {
                     {settings?.mode === m && <span className="ml-auto text-[11px] text-accent">当前</span>}
                   </Command.Item>
                 ))}
-                <Command.Item value="toggle system proxy 系统代理" className={item} onSelect={() => run(() => void st().patchSettings({ systemProxy: !settings?.systemProxy }))}>
+                <Command.Item value="toggle proxy 连接 断开" className={item} onSelect={() => run(() => void st().toggleConnection())}>
                   <Power className="size-4 text-muted" />
-                  {settings?.systemProxy ? '关闭' : '开启'}系统代理
+                  {st().connection.phase === 'connected' ? '断开代理连接' : st().connection.phase === 'connecting' ? '取消连接' : '连接代理节点'}
                 </Command.Item>
-                <Command.Item value="toggle tun 虚拟网卡" className={item} onSelect={() => run(() => void st().patchSettings({ tunEnabled: !settings?.tunEnabled }))}>
+                <Command.Item value="tun 虚拟网卡设置" className={item} onSelect={() => run(() => go('settings'))}>
                   <Gauge className="size-4 text-muted" />
-                  {settings?.tunEnabled ? '关闭' : '开启'}虚拟网卡（TUN）
+                  虚拟网卡（TUN）设置
                 </Command.Item>
                 {mainGroup && (
                   <Command.Item value="test latency 测速 全部节点" className={item} onSelect={() => run(() => void st().testNodes(nodes.map((n) => n.name)))}>

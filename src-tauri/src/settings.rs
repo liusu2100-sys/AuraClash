@@ -22,6 +22,7 @@ pub struct Settings {
     pub tun_enabled: bool,
     pub tun_stack: String,
     pub system_proxy: bool,
+    pub connection_mode: String,
     pub proxy_bypass: String,
     // 配置
     pub active_profile: Option<String>,
@@ -194,6 +195,7 @@ impl Default for Settings {
             tun_enabled: false,
             tun_stack: "mixed".into(),
             system_proxy: false,
+            connection_mode: "system".into(),
             proxy_bypass: default_bypass().into(),
             active_profile: None,
             mixins: vec!["sniffer".into(), "lan-direct".into(), "geo-mirror".into()],

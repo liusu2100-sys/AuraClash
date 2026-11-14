@@ -19,8 +19,9 @@ import {
   Upload,
 } from 'lucide-react';
 import { useApp } from '../store/app';
+import { ConnectionModeSelector } from '../components/ConnectionModeSelector';
 import { Badge, Button, Card, cn, Dialog, Field, IconButton, Input, PageHeader, Segmented, Select, Switch, Textarea } from '../components/ui';
-import type { DnsOverride, NetInterface, Settings as S, TunOptions } from '../lib/types';
+import type { AccountDevice, DnsOverride, NetInterface, Settings as S, TunOptions } from '../lib/types';
 
 const CodeEditor = lazy(() => import('../components/YamlEditor'));
 
@@ -102,6 +103,7 @@ function AccountRows() {
         <Button size="sm" onClick={() => open(me.links.shop)}>{sub.status === 'none' ? '购买套餐' : '续费'}</Button>
       </Row>
       {account.syncError && <div className="px-4 py-2.5 text-xs text-bad">订阅导入失败：{account.syncError}</div>}
+      {me.device && <AccountDevices />}
       <Dialog
         open={confirm}
         onOpenChange={setConfirm}
@@ -118,6 +120,45 @@ function AccountRows() {
       </Dialog>
     </>
   );
+}
+
+function AccountDevices() {
+  const backend = useApp((s) => s.backend);
+  const account = useApp((s) => s.account);
+  const setAccount = useApp((s) => s.setAccount);
+  const toast = useApp((s) => s.toast);
+  const [devices, setDevices] = useState<AccountDevice[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [selected, setSelected] = useState<AccountDevice | null>(null);
+  const device = account?.me?.device;
+  useEffect(() => {
+    let cancelled = false;
+    void backend?.accountDevices().then((r) => { if (!cancelled) { setDevices(r.devices); setError(''); } }).catch((e) => { if (!cancelled) setError(String(e)); });
+    return () => { cancelled = true; };
+  }, [backend, device?.installationId, device?.status, device?.used]);
+  if (!backend || !device) return null;
+  const run = async (action: () => Promise<NonNullable<typeof account>>) => {
+    setBusy(true);
+    try {
+      const status = await action();
+      setAccount(status);
+      setSelected(null);
+      setDevices(status.loggedIn ? (await backend.accountDevices()).devices : []);
+    } catch (e) { toast('error', String(e)); } finally { setBusy(false); }
+  };
+  const labels: Record<string, string> = { active: '已激活', activation_required: '待激活', limit_reached: '设备名额已满', revoked: '已移除' };
+  return <>
+    <Row title={`设备 ${device.used}/${device.limit}`} desc={labels[device.status] ?? device.status}>
+      {device.status !== 'active' && <Button size="sm" icon={<Plus className="size-3.5" />} loading={busy} onClick={() => void run(() => backend.accountActivate())}>激活本设备</Button>}
+      {device.status === 'active' && <Button size="sm" variant="ghost" icon={<Network className="size-3.5" />} loading={busy} onClick={() => void run(() => backend.accountNetworkGrant())}>申请换网</Button>}
+    </Row>
+    {error && <div role="alert" className="px-4 py-2 text-xs text-bad">{error}</div>}
+    {devices.map((d) => <Row key={d.id} title={<span className="flex items-center gap-2"><span className="font-mono text-xs">{d.deviceId.slice(0, 12)}</span>{d.id === device.installationId && <Badge>本设备</Badge>}<Badge tone={d.status === 'active' ? 'good' : 'neutral'}>{labels[d.status] ?? d.status}</Badge></span>} desc={`最近更新 ${new Date(d.lastSeenAt * 1000).toLocaleString()}`}>
+      {d.status === 'active' && <IconButton label="移除设备" disabled={busy} onClick={() => setSelected(d)}><Trash2 className="size-4" /></IconButton>}
+    </Row>)}
+    <Dialog open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null); }} title="移除设备？" desc="会吊销该设备的登录、订阅和上报凭据，并释放设备名额。移除本设备会同时退出登录。" footer={<><Button onClick={() => setSelected(null)}>取消</Button><Button variant="danger" loading={busy} onClick={() => selected && void run(() => backend.accountRevokeDevice(selected.id))}>移除设备</Button></>}><p className="font-mono text-xs text-muted">{selected?.deviceId}</p></Dialog>
+  </>;
 }
 
 function Row({ title, desc, children }: { title: ReactNode; desc?: ReactNode; children: ReactNode }) {
@@ -559,6 +600,13 @@ export function Settings() {
   const settings = useApp((s) => s.settings);
   const info = useApp((s) => s.info);
   const status = useApp((s) => s.status);
+  const coreBusy = useApp((s) => s.coreBusy);
+  const focus = useApp((s) => s.settingsFocus);
+  useEffect(() => {
+    if (focus !== 'net' || !settings || !info) return;
+    document.getElementById('settings-net')?.scrollIntoView({ block: 'start' });
+    useApp.setState({ settingsFocus: null });
+  }, [focus, settings, info]);
   const { patchSettings, backend, toast } = useApp.getState();
   const [restarting, setRestarting] = useState(false);
   const [log, setLog] = useState<string | null>(null);
@@ -601,11 +649,11 @@ export function Settings() {
             </Section>
           )}
           <Section id="net" title="网络接管">
-            <Row title="系统代理" desc={info.systemProxyActive || !settings.systemProxy || settings.pacEnabled ? `将系统代理指向 127.0.0.1:${settings.mixedPort}` : <span className="text-warn">系统代理已被其他程序修改</span>}>
-              <Switch checked={settings.systemProxy} onChange={(v) => set({ systemProxy: v })} />
+            <Row title="接管方式" desc="系统代理仅接管支持代理的应用；TUN 通过虚拟网卡接管流量">
+              <ConnectionModeSelector compact className="w-80 max-sm:w-full" />
             </Row>
-            <Row title="系统代理守卫" desc="系统代理被其他软件改掉时，每 5 秒检查并自动恢复">
-              <Switch checked={settings.sysproxyGuard} onChange={(v) => set({ sysproxyGuard: v })} />
+            <Row title="连接状态监测">
+              <Badge tone="good">自动监测</Badge>
             </Row>
             <Row title="PAC 模式" desc="系统代理改为自动配置脚本（PAC），由脚本决定哪些网址走代理">
               <Button size="sm" variant="ghost" onClick={() => { setPac(settings.pacScript); setDialog('pac'); }}>
@@ -620,7 +668,7 @@ export function Settings() {
               title={<span className="flex items-center gap-2">虚拟网卡（TUN）{!info.tunPermission && info.platform !== 'android' && <Badge tone="warn">未授权</Badge>}</span>}
               desc={
                 isWin && !info.tunPermission
-                  ? '需要管理员权限。打开开关，或点「以管理员重启」，系统会弹出授权，同意后程序自动重启'
+                  ? '需要管理员权限，请以管理员身份重启后连接'
                   : isWin
                     ? '当前已是管理员，虚拟网卡可以接管全部流量'
                     : '创建虚拟网卡接管全部流量，需要管理员权限'
@@ -670,7 +718,6 @@ export function Settings() {
               <IconButton label="TUN 高级设置" onClick={() => setDialog('tun')}>
                 <SlidersHorizontal className="size-4" />
               </IconButton>
-              <Switch checked={settings.tunEnabled} onChange={(v) => set({ tunEnabled: v })} />
             </Row>
             <Row title="TUN 协议栈" desc="Mixed 兼顾性能与兼容性；遇到问题可尝试 gVisor">
               <Segmented size="sm" value={settings.tunStack} onChange={(v) => set({ tunStack: v })} options={[{ value: 'mixed', label: 'Mixed' }, { value: 'system', label: 'System' }, { value: 'gvisor', label: 'gVisor' }]} />
@@ -691,6 +738,7 @@ export function Settings() {
               title={<span className="flex items-center gap-2">mihomo {status.version ?? ''}<Badge tone={status.running ? 'good' : 'bad'}>{status.running ? '运行中' : status.starting ? '启动中' : '已停止'}</Badge></span>}
               desc={status.error ? <span className="text-bad">{status.error}</span> : 'AuraCore = mihomo + AuraClash 扩展 API'}
             >
+              <Switch checked={status.running} disabled={coreBusy || status.starting} label="内核运行" onChange={() => void useApp.getState().toggleCore()} />
               <Button size="sm" icon={<ScrollText className="size-3.5" />} onClick={async () => setLog(await backend!.coreLog())}>
                 内核日志
               </Button>

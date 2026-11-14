@@ -90,6 +90,9 @@ jobs:
       - run: npm ci
       - name: 构建内核
         run: npm run core:build
+      - name: 构建 macOS 防直连助手（隔离测试签名）
+        if: runner.os == 'macOS'
+        run: npm run guard:build
       - name: 构建前端
         run: npm run build
       - name: Rust 测试
@@ -160,6 +163,11 @@ jobs:
       - run: npm ci
       - name: 构建内核
         run: npm run core:build
+        env:
+          TAURI_TARGET_TRIPLE: ${{ matrix.target }}
+      - name: 构建 macOS 防直连助手
+        if: runner.os == 'macOS'
+        run: npm run guard:build
         env:
           TAURI_TARGET_TRIPLE: ${{ matrix.target }}
       - uses: tauri-apps/tauri-action@v0

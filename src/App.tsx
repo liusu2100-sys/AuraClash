@@ -7,11 +7,12 @@ import { CommandPalette } from './components/layout/CommandPalette';
 import { Toaster } from './components/common';
 import { Dashboard } from './pages/Dashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { PanelConsentPrompt } from './components/panel';
 import { Login } from './pages/Login';
+import { EmergencyGuardRestore } from './components/EmergencyGuardRestore';
 
 const pages: Record<PageId, React.ComponentType> = {
   dashboard: Dashboard,
+  safety: lazy(() => import('./pages/Safety').then((m) => ({ default: m.Safety }))),
   proxies: lazy(() => import('./pages/Proxies').then((m) => ({ default: m.Proxies }))),
   profiles: lazy(() => import('./pages/Profiles').then((m) => ({ default: m.Profiles }))),
   connections: lazy(() => import('./pages/Connections').then((m) => ({ default: m.Connections }))),
@@ -55,6 +56,7 @@ export function App() {
     return (
       <TooltipPrimitive.Provider>
         <Login />
+        <EmergencyGuardRestore />
         <Toaster />
       </TooltipPrimitive.Provider>
     );
@@ -70,7 +72,6 @@ export function App() {
         </Suspense>
       </Shell>
       <CommandPalette />
-      <PanelConsentPrompt />
       <Toaster />
     </TooltipPrimitive.Provider>
   );

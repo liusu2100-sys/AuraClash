@@ -1,0 +1,15 @@
+mixed-port: 0
+allow-lan: false
+mode: rule
+proxies: []
+proxy-groups:
+  - name: synthetic-group
+    type: select
+    proxies: [DIRECT]
+listeners:
+  - name: synthetic-listener
+    type: mixed
+    listen: 0.0.0.0
+    port: 29992
+rules:
+  - MATCH,synthetic-group

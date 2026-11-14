@@ -35,11 +35,14 @@ fn emit_settings(app: &AppHandle) {
 fn emit_status(app: &AppHandle) {
     let st = app.state::<AppState>().status.lock().unwrap().clone();
     let _ = app.emit("core-status", &st);
+    let _ = app.emit("connection-changed", app.state::<AppState>().connection.status());
+    let _ = app.emit("core-config-changed", ());
 }
 
 fn emit_profiles(app: &AppHandle) {
     let items = app.state::<AppState>().profiles.lock().unwrap().items.clone();
     let _ = app.emit("profiles-changed", &items);
+    let _ = app.emit("core-config-changed", ());
 }
 
 #[tauri::command]
@@ -66,6 +69,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 
 /// 保存前的校验。这些错误内核要么不报，要么要等到下次启动才暴露。
 fn validate_settings(state: &AppState, old: &Settings, new: &Settings) -> R<()> {
+    crate::protection::validate_mode(&state.protection.record(), &new.mode)?;
     if !["rule", "global", "direct"].contains(&new.mode.as_str()) {
         return Err(format!("无效的代理模式：{}", new.mode));
     }
@@ -88,7 +92,48 @@ fn validate_settings(state: &AppState, old: &Settings, new: &Settings) -> R<()> 
 }
 
 /// 应用设置补丁并处理副作用（重载内核、系统代理、开机自启等）。
-pub async fn apply_patch(app: &AppHandle, patch: serde_json::Value) -> R<Settings> {
+pub async fn apply_patch(app: &AppHandle, mut patch: serde_json::Value) -> R<Settings> {
+    if let Some(mode) = patch.get("mode").and_then(serde_json::Value::as_str) {
+        crate::protection::validate_mode(&app.state::<AppState>().protection.record(), mode)?;
+    }
+    let system = patch.get("systemProxy").and_then(serde_json::Value::as_bool);
+    let tun = patch.get("tunEnabled").and_then(serde_json::Value::as_bool);
+    let state = app.state::<AppState>();
+    let network_change = ["mixedPort", "controllerPort", "auraPort", "secret", "activeProfile", "pacEnabled", "pacScript", "proxyBypass", "tun", "tunStack"].iter().any(|key| patch.get(*key).is_some());
+    if network_change && matches!(state.connection.status().phase.as_str(), "connected" | "connecting") { crate::connection::disconnect_proxy(app.clone()).await?; }
+    if let Some(mode) = patch.get("connectionMode").and_then(serde_json::Value::as_str) {
+        if !["system", "tun"].contains(&mode) { return Err("接管方式无效".into()) }
+        if matches!(state.connection.status().phase.as_str(), "connected" | "connecting" | "disconnecting") && mode != state.settings().connection_mode { return Err("请先断开，再切换接管方式".into()) }
+    }
+    if let Some(object) = patch.as_object_mut() { object.remove("systemProxy"); object.remove("tunEnabled"); }
+    if system.is_some() || tun.is_some() {
+        let enable = system == Some(true) || tun == Some(true);
+        if state.connection.connected() || matches!(state.connection.status().phase.as_str(), "connecting" | "disconnecting") {
+            crate::connection::disconnect_proxy(app.clone()).await?;
+        }
+        if enable {
+            let mode = if tun == Some(true) { "tun" } else { "system" };
+            patch["connectionMode"] = serde_json::Value::from(mode);
+        }
+        apply_settings_inner(app, patch).await?;
+        if enable {
+            let result = crate::connection::connect_proxy(app.clone()).await?;
+            if result.phase != "connected" { return Err(result.error.unwrap_or("连接已取消".into())) }
+        } else {
+            crate::connection::disconnect_proxy(app.clone()).await?;
+        }
+        return Ok(state.settings());
+    }
+    if patch.get("mode").and_then(serde_json::Value::as_str) == Some("direct") && matches!(state.connection.status().phase.as_str(), "connected" | "connecting") {
+        crate::connection::disconnect_proxy(app.clone()).await?;
+    }
+    let requires_check = ["mode", "activeProfile", "mixedPort", "controllerPort", "auraPort", "secret", "mixins", "userRules", "chains", "dns", "tun", "pacEnabled", "proxyBypass"].iter().any(|key| patch.get(*key).is_some());
+    let result = apply_settings_inner(app, patch).await?;
+    if requires_check { crate::connection::recheck(app).await; }
+    Ok(result)
+}
+
+async fn apply_settings_inner(app: &AppHandle, patch: serde_json::Value) -> R<Settings> {
     let state = app.state::<AppState>();
     let _guard = state.op_lock.lock().await;
     let old = state.settings();
@@ -138,6 +183,10 @@ pub async fn apply_patch(app: &AppHandle, patch: serde_json::Value) -> R<Setting
 
     let was_alive = core::is_alive(&state);
     let mut result = Ok(());
+    if let Err(e) = crate::account::assert_proxy_allowed(app) {
+        state.save_settings(old)?;
+        return Err(e);
+    }
     if needs_restart {
         if !core::user_stopped(&state) {
             result = core::start(&state).await.map(|_| ());
@@ -236,6 +285,7 @@ pub fn spawn_core_monitor(app: AppHandle) {
                 continue;
             }
             let reason = core::exit_reason(&state);
+            state.connection.invalidate(&reason);
             log::error!("内核意外退出: {reason}");
             {
                 let mut st = state.status.lock().unwrap();
@@ -266,6 +316,7 @@ pub fn spawn_core_monitor(app: AppHandle) {
 }
 
 pub async fn restart_core_inner(app: &AppHandle) -> R<CoreStatus> {
+    crate::account::assert_proxy_allowed(app)?;
     #[cfg(not(desktop))]
     {
         let state = app.state::<AppState>();
@@ -280,7 +331,9 @@ pub async fn restart_core_inner(app: &AppHandle) -> R<CoreStatus> {
     #[cfg(desktop)]
     {
     let state = app.state::<AppState>();
+    state.connection.invalidate("内核正在重启，请重新连接");
     let _guard = state.op_lock.lock().await;
+    crate::connection::prepare_core_stop(&state)?;
     let r = core::start(&state).await;
     if r.is_ok() {
         let _ = sysproxy::apply(&state);
@@ -300,7 +353,9 @@ pub async fn restart_core(app: AppHandle) -> R<CoreStatus> {
 #[tauri::command]
 pub async fn stop_core(app: AppHandle) -> R<CoreStatus> {
     let state = app.state::<AppState>();
+    state.connection.invalidate("内核已停止，代理连接中断");
     let _guard = state.op_lock.lock().await;
+    crate::connection::prepare_core_stop(&state)?;
     core::stop_by_user(&state);
     #[cfg(desktop)]
     {
@@ -377,12 +432,16 @@ pub(crate) async fn import_managed_profile(app: &AppHandle, url: &str, name: &st
 
 async fn import_remote_profile(app: &AppHandle, url: String, name: Option<String>, allow_insecure: Option<bool>, managed: bool) -> R<Profile> {
     let state = app.state::<AppState>();
-    let opts = profiles::FetchOptions {
+    let mut opts = profiles::FetchOptions {
         user_agent: state.settings().sub_user_agent,
         allow_insecure: allow_insecure.unwrap_or(false),
         via: String::new(),
         device_id: Some(panel::device_id(&state, &url)),
+        ..Default::default()
     };
+    if managed {
+        crate::account::configure_fetch(app, &url, &mut opts)?;
+    }
     let f = profiles::fetch_opts(&url, proxy_port(&state), &opts).await?;
     let text = profiles::normalize_profile(&f.body)?;
     let fallback = url::Url::parse(url.trim()).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "远程订阅".into());
@@ -398,6 +457,7 @@ async fn import_remote_profile(app: &AppHandle, url: String, name: Option<String
         home_url: f.home_url.unwrap_or_default(),
         panel: panel::refresh_link(None, f.panel),
         managed,
+        etag: f.etag.unwrap_or_default(),
         ..Default::default()
     };
     fill_stats(&mut p, &text);
@@ -437,17 +497,35 @@ async fn reload_or_restore(state: &AppState, previous: Profile, previous_text: &
 }
 
 pub async fn update_profile_inner(app: &AppHandle, id: &str) -> R<Profile> {
+    update_profile_from(app, id, None).await
+}
+
+pub(crate) async fn update_managed_url(app: &AppHandle, id: &str, url: &str) -> R<Profile> {
+    update_profile_from(app, id, Some(url)).await
+}
+
+async fn update_profile_from(app: &AppHandle, id: &str, replacement: Option<&str>) -> R<Profile> {
     let state = app.state::<AppState>();
     let mut p = state.profiles.lock().unwrap().items.iter().find(|p| p.id == id).cloned().ok_or("配置不存在")?;
     let mut previous = p.clone();
+    if let Some(url) = replacement {
+        p.url = url.to_string();
+        p.etag.clear();
+    }
     let result = if p.kind == "aura" {
         let mut cfg = state.aurasub.lock().unwrap().clone();
         build_aurasub_profile(&state, &mut cfg).await.map(|(text, _)| text)
     } else if p.kind == "remote" {
         let mut opts = profiles::FetchOptions::for_profile(&p, &state.settings().sub_user_agent);
         opts.device_id = Some(panel::device_id(&state, &p.url));
+        if p.managed {
+            crate::account::configure_fetch(app, &p.url, &mut opts)?;
+        }
         match profiles::fetch_opts(&p.url, proxy_port(&state), &opts).await {
             Ok(f) => {
+                if let Some(etag) = f.etag {
+                    p.etag = etag;
+                }
                 if f.userinfo.is_some() {
                     p.userinfo = f.userinfo;
                 }
@@ -455,7 +533,11 @@ pub async fn update_profile_inner(app: &AppHandle, id: &str) -> R<Profile> {
                     p.home_url = u;
                 }
                 p.panel = panel::refresh_link(p.panel.take(), f.panel);
-                profiles::normalize_profile(&f.body)
+                if f.not_modified {
+                    fs::read_to_string(state.dirs.profile_file(id)).map_err(|e| e.to_string())
+                } else {
+                    profiles::normalize_profile(&f.body)
+                }
             }
             Err(e) => Err(e),
         }
@@ -629,6 +711,8 @@ pub async fn save_extend(app: AppHandle, scope: String, kind: String, content: S
             core::restore_runtime(&state);
             return Err(e);
         }
+        let _ = app.emit("core-config-changed", ());
+        let _ = app.emit("proxies-changed", ());
     }
     Ok(preview.notices)
 }
@@ -906,20 +990,11 @@ pub fn open_data_dir(state: State<'_, AppState>) -> R<()> {
 
 /// 切换策略组节点；开启“切换后断开连接”时，关闭仍经过该策略组的连接
 pub async fn select_proxy_inner(app: &AppHandle, group: &str, node: &str) -> R<()> {
+    crate::connection::select(app, group, node).await?;
     let state = app.state::<AppState>();
     let s = state.settings();
     let base = format!("http://127.0.0.1:{}", s.controller_port);
     let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
-    let resp = client
-        .put(format!("{base}/proxies/{}", tray::urlencode(group)))
-        .bearer_auth(&s.secret)
-        .json(&serde_json::json!({ "name": node }))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("切换失败：HTTP {}", resp.status().as_u16()));
-    }
     if s.auto_close_connections {
         let snap: serde_json::Value = client.get(format!("{base}/connections")).bearer_auth(&s.secret).send().await.map_err(|e| e.to_string())?.json().await.unwrap_or_default();
         for c in snap["connections"].as_array().into_iter().flatten() {
@@ -1010,12 +1085,15 @@ pub fn read_text_file(path: String) -> R<String> {
 
 /// 恢复后重新加载内存中的设置与配置列表，并重启内核
 async fn reload_after_restore(app: &AppHandle) -> R<()> {
+    crate::connection::disconnect_proxy(app.clone()).await?;
     let state = app.state::<AppState>();
     {
         let mut s: Settings = crate::settings::load_json(&state.dirs.settings_file());
         if s.secret.is_empty() {
             s.secret = crate::settings::random_secret();
         }
+        s.system_proxy = false;
+        s.tun_enabled = false;
         *state.settings.lock().unwrap() = s;
         *state.profiles.lock().unwrap() = crate::settings::load_json(&state.dirs.profiles_file());
         *state.aurasub.lock().unwrap() = crate::settings::load_json(&state.dirs.aurasub_file());
@@ -1105,12 +1183,14 @@ pub async fn set_panel_consent(app: AppHandle, id: String, level: String) -> R<P
         let mut idx = state.profiles.lock().unwrap();
         let p = idx.items.iter_mut().find(|p| p.id == id).ok_or("配置不存在")?;
         let link = p.panel.as_mut().ok_or("该订阅不支持上报")?;
-        if link.consent != level {
+        if link.consent != level || (level != panel::consent::DENIED && link.consented_at <= 0) {
             link.consent = level.clone();
             link.consented_at = profiles::now();
             link.cursor = 0;
             link.last_report_at = 0;
             link.last_error = None;
+            // 在配置锁内更新版本，同一秒内撤回再授权也不能复用旧请求。
+            state.panel_consent_changed.send_modify(|revision| *revision = revision.wrapping_add(1));
         }
         p.clone()
     };

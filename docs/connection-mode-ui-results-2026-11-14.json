@@ -1,0 +1,292 @@
+[
+  {
+    "width": 320,
+    "colorScheme": "light",
+    "overview": {
+      "x": 16,
+      "width": 288,
+      "viewport": 320,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "settings": {
+      "x": 29,
+      "width": 262,
+      "viewport": 320,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "passed": true
+  },
+  {
+    "width": 390,
+    "colorScheme": "light",
+    "overview": {
+      "x": 16,
+      "width": 358,
+      "viewport": 390,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "settings": {
+      "x": 29,
+      "width": 332,
+      "viewport": 390,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "passed": true
+  },
+  {
+    "width": 768,
+    "colorScheme": "light",
+    "overview": {
+      "x": 236,
+      "width": 392,
+      "viewport": 768,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "settings": {
+      "x": 411,
+      "width": 320,
+      "viewport": 768,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "passed": true
+  },
+  {
+    "width": 1280,
+    "colorScheme": "light",
+    "overview": {
+      "x": 236,
+      "width": 448,
+      "viewport": 1280,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "settings": {
+      "x": 839,
+      "width": 320,
+      "viewport": 1280,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "passed": true
+  },
+  {
+    "width": 1598,
+    "colorScheme": "light",
+    "overview": {
+      "x": 236,
+      "width": 448,
+      "viewport": 1598,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "settings": {
+      "x": 839,
+      "width": 320,
+      "viewport": 1598,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        5.63,
+        5.67
+      ]
+    },
+    "passed": true
+  },
+  {
+    "width": 320,
+    "colorScheme": "dark",
+    "overview": {
+      "x": 16,
+      "width": 288,
+      "viewport": 320,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "settings": {
+      "x": 29,
+      "width": 262,
+      "viewport": 320,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "passed": true
+  },
+  {
+    "width": 390,
+    "colorScheme": "dark",
+    "overview": {
+      "x": 16,
+      "width": 358,
+      "viewport": 390,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "settings": {
+      "x": 29,
+      "width": 332,
+      "viewport": 390,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "passed": true
+  },
+  {
+    "width": 768,
+    "colorScheme": "dark",
+    "overview": {
+      "x": 236,
+      "width": 392,
+      "viewport": 768,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "settings": {
+      "x": 411,
+      "width": 320,
+      "viewport": 768,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "passed": true
+  },
+  {
+    "width": 1280,
+    "colorScheme": "dark",
+    "overview": {
+      "x": 236,
+      "width": 448,
+      "viewport": 1280,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "settings": {
+      "x": 839,
+      "width": 320,
+      "viewport": 1280,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "passed": true
+  },
+  {
+    "width": 1598,
+    "colorScheme": "dark",
+    "overview": {
+      "x": 236,
+      "width": 448,
+      "viewport": 1598,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "settings": {
+      "x": 839,
+      "width": 320,
+      "viewport": 1598,
+      "pageOverflow": false,
+      "textOverflow": false,
+      "outside": false,
+      "contrast": [
+        7.67,
+        6.58
+      ]
+    },
+    "passed": true
+  }
+]

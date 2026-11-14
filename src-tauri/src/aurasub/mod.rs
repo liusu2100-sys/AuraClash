@@ -209,7 +209,37 @@ fn str_field(m: &Mapping, k: &str) -> String {
     }
 }
 
-/// 执行四步清洗：过滤 → 去重 → 标准化重命名 → 落地池挂载前置组。
+/// 对完整连接参数排序后比较；不把凭证或指纹写入日志。
+fn connection_identity(node: &Mapping, source: &Source, opts: &PipelineOptions) -> Option<(bool, String)> {
+    fn canonical(v: serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(m) => {
+                let sorted: BTreeMap<_, _> = m.into_iter().map(|(k, v)| (k, canonical(v))).collect();
+                serde_json::Value::Object(sorted.into_iter().collect())
+            }
+            serde_json::Value::Array(items) => serde_json::Value::Array(items.into_iter().map(canonical).collect()),
+            other => other,
+        }
+    }
+    let mut identity = node.clone();
+    identity.remove("name");
+    for key in ["type", "server"] {
+        if let Some(Value::String(value)) = identity.get_mut(key) {
+            *value = value.to_ascii_lowercase();
+        }
+    }
+    if let Ok(port) = str_field(&identity, "port").parse::<u16>() {
+        identity.insert("port".into(), port.into());
+    }
+    if source.landing {
+        identity.insert("dialer-proxy".into(), opts.relay_group.clone().into());
+    }
+    // 不可规范化的特殊 YAML 保留原节点，避免错误删除。
+    let value = canonical(serde_json::to_value(identity).ok()?);
+    Some((source.landing, serde_json::to_string(&value).ok()?))
+}
+
+/// 执行四步清洗：过滤 → 相同连接去重 → 标准化重命名 → 落地池挂载前置组。
 pub fn run_pipeline(inputs: Vec<(Source, Result<Vec<Mapping>, String>)>, opts: &PipelineOptions) -> PipelineOutput {
     let exclude = if opts.exclude.trim().is_empty() { None } else { Regex::new(&opts.exclude).ok() };
     let mut report = PipelineReport::default();
@@ -242,13 +272,10 @@ pub fn run_pipeline(inputs: Vec<(Source, Result<Vec<Mapping>, String>)>, opts: &
                 }
                 continue;
             }
-            // 第 2 步：同入口去重
-            if opts.dedupe {
-                let key = (typ.clone(), str_field(&node, "server").to_ascii_lowercase(), str_field(&node, "port"));
-                if !seen_endpoints.insert(key) {
-                    sr.duplicated += 1;
-                    continue;
-                }
+            // 第 2 步：完整连接身份相同才去重，同入口的不同账号或传输参数必须保留。
+            if opts.dedupe && connection_identity(&node, &src, opts).is_some_and(|key| !seen_endpoints.insert(key)) {
+                sr.duplicated += 1;
+                continue;
             }
             let region = region::detect_region(&name);
             sr.kept += 1;
@@ -352,6 +379,38 @@ mod tests {
 
     fn node(name: &str, server: &str) -> Mapping {
         serde_yaml::from_str(&format!("{{name: '{name}', type: trojan, server: {server}, port: 443, password: x}}")).unwrap()
+    }
+
+    #[test]
+    fn dedupe_preserves_credentials_transport_and_landing_role() {
+        let variants = [
+            "{name: A, type: trojan, server: shared.invalid, port: 443, password: a}",
+            "{name: B, type: trojan, server: shared.invalid, port: 443, password: b}",
+            "{name: C, type: trojan, server: shared.invalid, port: 443, password: a, sni: other.invalid}",
+            "{name: D, type: trojan, server: shared.invalid, port: 443, password: a, network: ws, ws-opts: {path: /one}}",
+            "{name: E, type: trojan, server: shared.invalid, port: 443, password: a, network: ws, ws-opts: {path: /two}}",
+            "{password: a, port: '443', server: SHARED.INVALID, type: trojan, name: SameAsA}",
+        ];
+        let nodes: Vec<Mapping> = variants.iter().map(|s| serde_yaml::from_str(s).unwrap()).collect();
+        let landing_node = nodes[0].clone();
+        let landing = Source { landing: true, ..Default::default() };
+        let out = run_pipeline(vec![(Source::default(), Ok(nodes)), (landing, Ok(vec![landing_node]))], &PipelineOptions::default());
+        assert_eq!(out.report.total, 6);
+        assert_eq!(out.report.duplicated, 1);
+        assert_eq!(out.report.landing, 1);
+    }
+
+    #[test]
+    fn dedupe_ignores_nested_mapping_order_but_keeps_uuid_and_reality_parameters() {
+        let a: Mapping = serde_yaml::from_str("{name: A, type: vless, server: x.invalid, port: 443, uuid: first, reality-opts: {public-key: key1, short-id: one}}").unwrap();
+        let same: Mapping = serde_yaml::from_str("{name: Renamed, reality-opts: {short-id: one, public-key: key1}, uuid: first, port: 443, server: x.invalid, type: vless}").unwrap();
+        let mut other_uuid = a.clone();
+        other_uuid.insert("uuid".into(), "second".into());
+        let mut other_reality = a.clone();
+        other_reality.insert("reality-opts".into(), serde_yaml::from_str::<Value>("{public-key: key2, short-id: one}").unwrap());
+        let out = run_pipeline(vec![(Source::default(), Ok(vec![a, same, other_uuid, other_reality]))], &PipelineOptions::default());
+        assert_eq!(out.report.total, 3);
+        assert_eq!(out.report.duplicated, 1);
     }
 
     #[test]

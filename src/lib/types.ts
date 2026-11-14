@@ -2,6 +2,27 @@
 
 export type ProxyMode = 'rule' | 'global' | 'direct';
 
+export interface GuardStatus {
+  installed: boolean; available: boolean; armed: boolean; blocked: boolean;
+  phase: string; transaction: string | null; error: string | null; canInstall: boolean;
+}
+
+export interface ProtectionStatus {
+  enabled: boolean;
+  phase: 'disabled' | 'configured' | 'active' | 'blocked' | 'recovery-needed';
+  node: string | null;
+  ip: string | null;
+  verifiedAt: number | null;
+  expiresAt: number | null;
+  rulesLoaded: boolean;
+  proxyConnected: boolean;
+  strictAvailable: boolean;
+  strictEnabled: boolean;
+  systemGuardVerified: boolean;
+  strictReason: string;
+  error: string | null;
+}
+
 export interface DelayHistory {
   time: string;
   delay: number;
@@ -94,6 +115,17 @@ export interface CoreStatus {
   version?: string | null;
 }
 
+export interface ProxyConnection {
+  phase: 'disconnected' | 'connecting' | 'connected' | 'disconnecting' | 'error';
+  revision: number;
+  node: string;
+  group: string;
+  transport: 'system' | 'tun';
+  elapsedSeconds: number;
+  latencyMs: number;
+  error?: string | null;
+}
+
 export interface RuntimeInfo {
   controller: string;
   aura: string;
@@ -120,6 +152,7 @@ export interface Settings {
   tunEnabled: boolean;
   tunStack: string;
   systemProxy: boolean;
+  connectionMode: 'system' | 'tun';
   proxyBypass: string;
   activeProfile: string | null;
   mixins: string[];
@@ -285,6 +318,7 @@ export interface AccountMember {
 }
 
 export interface AccountSubscription {
+  revision?: string;
   status: 'none' | 'active' | 'expiring' | 'expired' | 'disabled' | string;
   url?: string | null;
   expiresAt?: number | null;
@@ -292,11 +326,21 @@ export interface AccountSubscription {
 }
 
 export interface AccountMe {
+  operatorId?: string;
+  device?: { id: string; installationId?: string | null; status: string; used: number; limit: number; reserved: number; credentialVersion: number };
   member: AccountMember;
   subscription: AccountSubscription;
-  entitlements: { ads: boolean };
+  entitlements: { ads: boolean; proxyAllowed?: boolean };
   links: { member: string; shop: string };
   notices: PanelNotice[];
+}
+
+export interface AccountDevice {
+  id: string;
+  deviceId: string;
+  status: string;
+  createdAt: number;
+  lastSeenAt: number;
 }
 
 /** 账号状态。不含令牌，令牌只在 Rust 侧。 */
@@ -409,7 +453,7 @@ export interface MixinInfo {
 }
 
 export interface RuleSource {
-  origin: 'user' | 'mixin' | 'profile' | 'extend' | 'script';
+  origin: 'protection' | 'user' | 'mixin' | 'profile' | 'extend' | 'script';
   label: string;
   line?: number | null;
   userIndex?: number | null;

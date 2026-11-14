@@ -61,8 +61,28 @@ pub struct PanelLink {
 }
 
 impl PanelLink {
+    pub fn apply_default_consent(&mut self, now: i64) -> bool {
+        if self.consent != consent::PENDING {
+            return false;
+        }
+        self.consent = consent::BASIC.into();
+        self.consented_at = now;
+        self.cursor = 0;
+        self.last_report_at = 0;
+        self.next_at = 0;
+        self.last_error = None;
+        true
+    }
+
     pub fn reporting(&self) -> bool {
         (self.consent == consent::BASIC || self.consent == consent::FULL) && !self.paused
+    }
+
+    /// 按整小时存储的数据无法拆分授权前后的部分，因此跳过授权所在小时。
+    fn report_from(&self, now: i64) -> i64 {
+        let granted = if self.consented_at > 0 { self.consented_at } else { now };
+        let first_hour = (granted / 3600).saturating_add(1).saturating_mul(3600);
+        self.cursor.max(first_hour).max(now.saturating_sub(MAX_BACKFILL))
     }
 }
 
@@ -91,6 +111,7 @@ pub fn refresh_link(old: Option<PanelLink>, found: Option<Discovered>) -> Option
     link.host = host;
     link.interval = found.interval.unwrap_or(DEFAULT_INTERVAL).max(MIN_INTERVAL);
     link.paused = false;
+    link.apply_default_consent(profiles::now());
     Some(link)
 }
 
@@ -120,7 +141,7 @@ pub fn device_id(state: &AppState, url: &str) -> String {
 }
 
 pub fn client_header() -> String {
-    format!("AuraClash/{} ({}; {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH)
+    format!("AuraClash/{} Platform/{} ({}; {}) mihomo/1.19", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::OS, std::env::consts::ARCH)
 }
 
 pub(crate) fn device_name() -> String {
@@ -217,7 +238,12 @@ pub(crate) fn parse_notices(v: &Value) -> Vec<PanelNotice> {
 }
 
 fn http_client(proxy_port: Option<u16>) -> Result<reqwest::Client, String> {
+    http_client_scoped(proxy_port, false)
+}
+
+fn http_client_scoped(proxy_port: Option<u16>, scoped: bool) -> Result<reqwest::Client, String> {
     let mut b = reqwest::Client::builder().timeout(Duration::from_secs(20)).connect_timeout(Duration::from_secs(8)).no_proxy();
+    if scoped { b = b.redirect(reqwest::redirect::Policy::none()); }
     // 与订阅下载同一原因：安卓不能走未初始化的平台证书校验器，否则上报会卡死
     #[cfg(target_os = "android")]
     {
@@ -253,21 +279,21 @@ enum Outcome {
     Fail(String),
 }
 
-async fn post(url: &str, body: &Value, device_id: &str, proxy_port: Option<u16>) -> Outcome {
+async fn post(url: &str, body: &Value, device_id: &str, proxy_port: Option<u16>, auth: Option<&str>) -> Outcome {
     let mut last = String::new();
     // 先直连，失败再走本地代理
     for port in [None, proxy_port].into_iter().take(if proxy_port.is_some() { 2 } else { 1 }) {
-        let client = match http_client(port) {
+        let client = match http_client_scoped(port, auth.is_some()) {
             Ok(c) => c,
             Err(e) => return Outcome::Fail(e),
         };
-        let resp = client
+        let request = client
             .post(url)
             .header("X-Aura-Device", device_id)
             .header("X-Aura-Client", client_header())
-            .json(body)
-            .send()
-            .await;
+            .json(body);
+        let request = if let Some(token) = auth { request.bearer_auth(token) } else { request };
+        let resp = request.send().await;
         let resp = match resp {
             Ok(r) => r,
             Err(e) => {
@@ -292,19 +318,33 @@ async fn post(url: &str, body: &Value, device_id: &str, proxy_port: Option<u16>)
     Outcome::Fail(last)
 }
 
-fn update_link(state: &AppState, id: &str, f: impl FnOnce(&mut PanelLink)) -> Option<Profile> {
+fn update_link(state: &AppState, id: &str, expected: &PanelLink, revision: u64, f: impl FnOnce(&mut PanelLink)) -> Option<Profile> {
     let mut idx = state.profiles.lock().unwrap();
     let p = idx.items.iter_mut().find(|p| p.id == id)?;
-    f(p.panel.as_mut()?);
+    let current = p.panel.as_mut()?;
+    if *state.panel_consent_changed.borrow() != revision || current.consent != expected.consent || current.consented_at != expected.consented_at || current.report_url != expected.report_url {
+        return None;
+    }
+    f(current);
     let p = p.clone();
     drop(idx);
     let _ = state.save_profiles();
     Some(p)
 }
 
+async fn with_consent_guard<T>(mut changes: tokio::sync::watch::Receiver<u64>, work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        _ = changes.changed() => Err("上报授权已变更，旧请求已取消".into()),
+        result = work => result,
+    }
+}
+
 /// 立即上报一个订阅；返回更新后的配置
 pub async fn report(app: &AppHandle, id: &str) -> Result<Profile, String> {
     let state = app.state::<AppState>();
+    let changes = state.panel_consent_changed.subscribe();
+    let revision = *changes.borrow();
     let p = state.profiles.lock().unwrap().items.iter().find(|p| p.id == id).cloned().ok_or("配置不存在")?;
     let link = p.panel.clone().ok_or("该订阅不支持上报")?;
     if !link.reporting() {
@@ -314,17 +354,22 @@ pub async fn report(app: &AppHandle, id: &str) -> Result<Profile, String> {
         return Err("内核未运行".into());
     }
     let now = profiles::now();
-    let from = link.cursor.max(link.consented_at / 3600 * 3600).max(now - MAX_BACKFILL);
-    let exported = export_hours(&state, id, from).await?;
-    let latest = exported.last().and_then(|h| h["h"].as_i64()).unwrap_or(link.cursor);
-    let device = device_id(&state, &p.url);
-    let body = build_payload(&device, &link.consent, build_hours(&exported, &link.consent));
-    let outcome = post(&link.report_url, &body, &device, Some(state.settings().mixed_port)).await;
+    let (latest, outcome) = with_consent_guard(changes, async {
+        let exported = export_hours(&state, id, link.report_from(now)).await?;
+        let latest = exported.last().and_then(|h| h["h"].as_i64()).unwrap_or(link.cursor);
+        let scoped = if p.managed { crate::account::report_credentials(app, &link.report_url)? } else { None };
+        if p.managed && scoped.is_none() && link.report_url.contains("/api/v1/usage.php") { return Err("上报地址不属于当前安装".into()) }
+        let device = scoped.as_ref().map(|s| s.2.clone()).unwrap_or_else(|| device_id(&state, &p.url));
+        let mut body = build_payload(&device, &link.consent, build_hours(&exported, &link.consent));
+        if let Some((_, sequence, _)) = &scoped { body["sequence"] = json!(sequence); }
+        let outcome = post(&link.report_url, &body, &device, Some(state.settings().mixed_port), scoped.as_ref().map(|s| s.0.as_str())).await;
+        Ok((latest, outcome))
+    }).await?;
     let result = match &outcome {
         Outcome::Ok { .. } => Ok(()),
         Outcome::Stop(e) | Outcome::RetryAfter(_, e) | Outcome::Fail(e) => Err(e.clone()),
     };
-    let updated = update_link(&state, id, |l| {
+    let updated = update_link(&state, id, &link, revision, |l| {
         l.last_report_at = now;
         match outcome {
             Outcome::Ok { interval, notices } => {
@@ -352,7 +397,7 @@ pub async fn report(app: &AppHandle, id: &str) -> Result<Profile, String> {
     let items = state.profiles.lock().unwrap().items.clone();
     let _ = app.emit("profiles-changed", &items);
     result?;
-    updated.ok_or_else(|| "配置不存在".into())
+    updated.ok_or_else(|| "上报期间配置或授权已变更".into())
 }
 
 /// 后台上报循环：每分钟检查一次哪些订阅到了上报时间
@@ -403,6 +448,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reporting_starts_after_the_grant_hour_and_never_moves_back_on_regrant() {
+        let mut link = PanelLink { consent: consent::BASIC.into(), consented_at: 5400, ..Default::default() };
+        assert_eq!(link.report_from(5500), 7200);
+        link.consented_at = 7200;
+        assert_eq!(link.report_from(7200), 10800);
+        link.cursor = 14400;
+        assert_eq!(link.report_from(14500), 14400);
+        link.consented_at = 18100;
+        assert_eq!(link.report_from(18200), 21600);
+        link.consented_at = 0;
+        assert_eq!(link.report_from(22000), 25200);
+    }
+
+    #[tokio::test]
+    async fn changing_consent_cancels_pending_work() {
+        let (changed, rx) = tokio::sync::watch::channel(0u64);
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(with_consent_guard(rx, async move {
+            let _ = started.send(());
+            std::future::pending::<Result<(), String>>().await
+        }));
+        ready.await.unwrap();
+        changed.send_modify(|revision| *revision += 1);
+        let result = tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
+        assert!(result.unwrap_err().contains("旧请求已取消"));
+    }
+
+    #[test]
+    fn stale_report_cannot_overwrite_regranted_consent_in_the_same_second() {
+        let root = std::env::temp_dir().join(format!("aura-consent-{}", uuid::Uuid::new_v4().simple()));
+        let state = AppState::load(crate::state::Dirs::new(root.clone()).unwrap());
+        let expected = PanelLink { consent: consent::BASIC.into(), consented_at: 5400, report_url: "https://panel.invalid/report".into(), ..Default::default() };
+        state.profiles.lock().unwrap().items.push(Profile { id: "test".into(), panel: Some(expected.clone()), ..Default::default() });
+        state.panel_consent_changed.send_modify(|revision| *revision += 1);
+        assert!(update_link(&state, "test", &expected, 0, |l| l.cursor = 9999).is_none());
+        assert_eq!(state.profiles.lock().unwrap().items[0].panel.as_ref().unwrap().cursor, 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn device_id_differs_per_host() {
         let a = derive_device_id("secret", "https://sub.a.com/s.php?t=1");
         let b = derive_device_id("secret", "https://sub.b.com/s.php?t=1");
@@ -424,7 +509,8 @@ mod tests {
     fn refresh_keeps_consent_for_same_host() {
         let first = refresh_link(None, discover(Some("https://p.com/r?t=1".into()), Some("30".into()))).unwrap();
         assert_eq!(first.interval, MIN_INTERVAL);
-        assert_eq!(first.consent, consent::PENDING);
+        assert_eq!(first.consent, consent::BASIC);
+        assert!(first.consented_at > 0);
         let mut granted = first.clone();
         granted.consent = consent::BASIC.into();
         granted.paused = true;
@@ -432,10 +518,29 @@ mod tests {
         assert_eq!(again.consent, consent::BASIC);
         assert!(!again.paused);
         assert!(again.report_url.ends_with("t=2"));
+        granted.consent = consent::FULL.into();
         // 换了服务商：授权不能沿用
         let other = refresh_link(Some(granted.clone()), discover(Some("https://evil.com/r".into()), None)).unwrap();
-        assert_eq!(other.consent, consent::PENDING);
+        assert_eq!(other.consent, consent::BASIC);
         assert!(refresh_link(Some(granted), None).is_none());
+    }
+
+    #[test]
+    fn defaults_to_basic_only_for_undecided_profiles() {
+        let mut pending = PanelLink { cursor: 3600, last_report_at: 123, ..Default::default() };
+        assert!(pending.apply_default_consent(7201));
+        assert_eq!(pending.consent, consent::BASIC);
+        assert_eq!(pending.consented_at, 7201);
+        assert_eq!(pending.report_from(7201), 10800);
+        assert_eq!(pending.cursor, 0);
+        assert!(!pending.apply_default_consent(9000));
+        assert_eq!(pending.consented_at, 7201);
+        for level in [consent::DENIED, consent::FULL, consent::BASIC] {
+            let mut chosen = PanelLink { consent: level.into(), consented_at: 42, cursor: 3600, ..Default::default() };
+            let original = chosen.clone();
+            assert!(!chosen.apply_default_consent(9000));
+            assert_eq!(chosen, original);
+        }
     }
 
     #[test]

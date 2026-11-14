@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dialerChain, isGroup, mainGroup, orderedGroups, resolveChain } from './proxies';
+import { dialerChain, isGroup, mainGroup, orderedGroups, proxyRouteKey, resolveChain } from './proxies';
 import type { ProxyItem } from './types';
 
 const item = (name: string, type: string, extra: Partial<ProxyItem> = {}): ProxyItem => ({ name, type, history: [], ...extra });
@@ -35,6 +35,17 @@ describe('策略组', () => {
 });
 
 describe('链路解析', () => {
+  it('出口身份包含嵌套组和所有前置跳，但忽略延迟采样', () => {
+    const p = table(item('G', 'Selector', { now: 'Land', all: [] }), item('Land', 'Vless', { 'dialer-proxy': 'Jump' }),
+      item('Jump', 'Selector', { now: 'A', all: [] }), item('A', 'Trojan'), item('B', 'Trojan'));
+    const before = proxyRouteKey(p, 'G');
+    p.A.history = [{ delay: 99, time: 'now' }];
+    expect(proxyRouteKey(p, 'G')).toBe(before);
+    p.Jump.now = 'B';
+    expect(proxyRouteKey(p, 'G')).not.toBe(before);
+    p.B['dialer-proxy'] = 'G';
+    expect(() => proxyRouteKey(p, 'G')).not.toThrow();
+  });
   it('沿 now 解析到最终节点', () => {
     const p = table(item('G', 'Selector', { now: 'Sub', all: [] }), item('Sub', 'URLTest', { now: 'A', all: [] }), item('A', 'Trojan'));
     expect(resolveChain(p, 'G')).toEqual(['G', 'Sub', 'A']);

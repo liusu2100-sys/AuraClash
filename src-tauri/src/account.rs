@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 const CACHE_FILE: &str = "account.json";
-const REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 /// 只接受这个算法，避免后台返回的参数让客户端做计划外的运算
 const CHALLENGE_ALGORITHM: &str = "PBKDF2/SHA-256";
 const MAX_CHALLENGE_COST: u32 = 100_000;
@@ -41,6 +41,7 @@ pub struct PlanView {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SubscriptionView {
+    pub revision: String,
     /// none / active / expiring / expired / disabled
     pub status: String,
     pub url: Option<String>,
@@ -52,6 +53,36 @@ pub struct SubscriptionView {
 #[serde(rename_all = "camelCase", default)]
 pub struct Entitlements {
     pub ads: bool,
+    pub proxy_allowed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeviceView {
+    pub id: String,
+    pub installation_id: Option<String>,
+    pub status: String,
+    pub used: u32,
+    pub limit: u32,
+    pub reserved: u32,
+    pub credential_version: u32,
+    pub credentials_refresh_required: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ResourceCredentials {
+    pull: String,
+    report: String,
+    sequence: u64,
+    generation: u32,
+}
+
+impl ResourceCredentials {
+    fn new() -> Self {
+        let random = || format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        Self { pull: format!("nbp_{}", random()), report: format!("nbr_{}", random()), sequence: 0, generation: 1 }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -64,6 +95,8 @@ pub struct Links {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Me {
+    pub operator_id: String,
+    pub device: Option<DeviceView>,
     pub member: MemberView,
     pub subscription: SubscriptionView,
     pub entitlements: Entitlements,
@@ -107,6 +140,7 @@ struct AccountCache {
 #[derive(Default)]
 struct Inner {
     token: Option<String>,
+    resources: Option<ResourceCredentials>,
     cache: AccountCache,
     offline: bool,
     last_error: Option<String>,
@@ -118,6 +152,8 @@ pub struct AccountState {
     base: String,
     key: String,
     inner: Mutex<Inner>,
+    sync_lock: tokio::sync::Mutex<()>,
+    last_focus_refresh: Mutex<Instant>,
 }
 
 impl AccountState {
@@ -146,7 +182,7 @@ pub enum AccountError {
 
 impl AccountError {
     pub fn is_session_invalid(&self) -> bool {
-        matches!(self, AccountError::Api { status: 401, .. })
+        matches!(self, AccountError::Api { status: 401, code, .. } if code == "session_invalid")
     }
 
     pub fn code(&self) -> &str {
@@ -194,6 +230,7 @@ fn http(proxy_port: Option<u16>) -> Result<reqwest::Client, AccountError> {
         .user_agent(panel::client_header())
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
     // 与订阅下载同一原因：安卓不能走未初始化的平台证书校验器
     #[cfg(target_os = "android")]
@@ -284,13 +321,14 @@ impl AccountClient {
 
     pub async fn login(&self, account: &str, password: &str) -> Result<LoginOutcome, AccountError> {
         let challenge = self.solved_challenge().await?;
-        let body = json!({ "account": account, "password": password, "challenge": challenge, "device": self.device() });
+        let body = json!({ "protocol": 2, "account": account, "password": password, "challenge": challenge, "device": self.device() });
         outcome(self.call("auth/login.php", Some(&body), None).await?)
     }
 
     pub async fn register(&self, username: &str, password: &str, email: &str, invite_code: &str) -> Result<LoginOutcome, AccountError> {
         let challenge = self.solved_challenge().await?;
         let body = json!({
+            "protocol": 2,
             "username": username,
             "password": password,
             "email": email,
@@ -314,6 +352,22 @@ impl AccountClient {
 
     pub async fn logout(&self, token: &str) -> Result<(), AccountError> {
         self.call("logout.php", Some(&json!({})), Some(token)).await.map(|_| ())
+    }
+
+    pub async fn activate(&self, token: &str, pull: &str, report: &str, reactivate: bool) -> Result<Me, AccountError> {
+        parse_me(&self.call("devices/activate.php", Some(&json!({"pullCredential": pull, "reportCredential": report, "reactivate": reactivate})), Some(token)).await?)
+    }
+
+    pub async fn devices(&self, token: &str) -> Result<Value, AccountError> {
+        self.call("devices/index.php", None, Some(token)).await
+    }
+
+    pub async fn revoke_device(&self, token: &str, id: &str) -> Result<(), AccountError> {
+        self.call("devices/revoke.php", Some(&json!({"id": id})), Some(token)).await.map(|_| ())
+    }
+
+    pub async fn network_grant(&self, token: &str) -> Result<(), AccountError> {
+        self.call("devices/network-grant.php", Some(&json!({})), Some(token)).await.map(|_| ())
     }
 }
 
@@ -416,7 +470,7 @@ pub fn init(app: &AppHandle) {
         Ok(token) => inner.token = token,
         Err(e) => inner.last_error = Some(e),
     }
-    app.manage(AccountState { base, key, inner: Mutex::new(inner) });
+    app.manage(AccountState { base, key, inner: Mutex::new(inner), sync_lock: tokio::sync::Mutex::new(()), last_focus_refresh: Mutex::new(Instant::now()) });
 
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -425,9 +479,19 @@ pub fn init(app: &AppHandle) {
             if logged_in {
                 let _ = refresh(&handle).await;
             }
-            tokio::time::sleep(REFRESH_INTERVAL).await;
+            let jitter = uuid::Uuid::new_v4().as_bytes()[0] as u64 % 31;
+            tokio::time::sleep(REFRESH_INTERVAL + Duration::from_secs(jitter)).await;
         }
     });
+}
+
+pub fn refresh_on_focus(app: &AppHandle) {
+    let Some(account) = app.try_state::<AccountState>() else { return };
+    let mut last = account.last_focus_refresh.lock().unwrap();
+    if last.elapsed() < Duration::from_secs(60) { return }
+    *last = Instant::now();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move { let _ = refresh(&handle).await; });
 }
 
 fn client(app: &AppHandle) -> Result<AccountClient, String> {
@@ -451,6 +515,7 @@ async fn adopt_login(app: &AppHandle, outcome: LoginOutcome) -> Result<AccountSt
     {
         let mut inner = account.inner.lock().unwrap();
         inner.token = Some(outcome.token);
+        inner.resources = None;
         inner.cache.me = Some(outcome.me.clone());
         inner.offline = false;
         inner.last_error = None;
@@ -464,9 +529,99 @@ async fn adopt_login(app: &AppHandle, outcome: LoginOutcome) -> Result<AccountSt
 
 /// 让账号的托管订阅和后台保持一致。失败只记录原因：登录已经成功，用户可以在订阅页重试。
 async fn sync_subscription(app: &AppHandle, me: &Me) {
-    let result = apply_subscription(app, me).await;
+    let result = sync_managed(app, me, false).await;
     let account = app.state::<AccountState>();
     account.inner.lock().unwrap().sync_error = result.err();
+}
+
+async fn sync_managed(app: &AppHandle, me: &Me, reactivate: bool) -> Result<(), String> {
+    let account_state = app.state::<AccountState>();
+    let _guard = account_state.sync_lock.lock().await;
+    if account_state.inner.lock().unwrap().cache.me.as_ref().map_or(true, |current| current.member.id != me.member.id) {
+        return Err("账号已变更，请刷新后重试".into());
+    }
+    let mut me = me.clone();
+    let unloaded = app.state::<AccountState>().inner.lock().unwrap().resources.is_none();
+    if me.device.as_ref().is_some_and(|d| d.status == "activation_required" || (d.status == "active" && unloaded) || d.credentials_refresh_required || reactivate)
+        && matches!(me.subscription.status.as_str(), "active" | "expiring") {
+        let state = app.state::<AppState>();
+        let account = app.state::<AccountState>();
+        let key = format!("{}|{}", account.key, me.member.id);
+        let mut resources = match secure_store::load_resources(&state.dirs.root, &key)? {
+            Some(raw) => serde_json::from_str::<ResourceCredentials>(&raw).map_err(|_| "设备凭据损坏，请移除本设备后重新激活")?,
+            None => {
+                let r = ResourceCredentials::new();
+                secure_store::save_resources(&state.dirs.root, &key, &serde_json::to_string(&r).map_err(|e| e.to_string())?)?;
+                r
+            }
+        };
+        let device = me.device.as_ref().ok_or("设备状态不可用")?;
+        let desired_generation = device.credential_version.saturating_add(1);
+        if (reactivate || device.credentials_refresh_required) && resources.generation != desired_generation {
+            resources = ResourceCredentials { generation: desired_generation, ..ResourceCredentials::new() };
+            secure_store::save_resources(&state.dirs.root, &key, &serde_json::to_string(&resources).map_err(|e| e.to_string())?)?;
+        }
+        let token = account.inner.lock().unwrap().token.clone().ok_or("请先登录")?;
+        account.inner.lock().unwrap().resources = Some(resources.clone());
+        me = client(app)?.activate(&token, &resources.pull, &resources.report, reactivate).await?;
+        if account.inner.lock().unwrap().token.as_deref() != Some(token.as_str()) { return Err("登录状态已变更".into()) }
+        account.inner.lock().unwrap().cache.me = Some(me.clone());
+        save_cache(app);
+    }
+    apply_subscription(app, &me).await
+}
+
+fn resource_endpoint(base: &str, raw: &str, endpoint: &str, installation: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else { return false };
+    let Ok(expected) = url::Url::parse(&format!("{base}/api/v1/{endpoint}.php")) else { return false };
+    url.origin() == expected.origin() && url.path() == expected.path()
+        && url.username().is_empty() && url.password().is_none() && url.fragment().is_none()
+        && url.query_pairs().collect::<Vec<_>>() == vec![("i".into(), installation.into())]
+}
+
+pub fn configure_fetch(app: &AppHandle, url: &str, opts: &mut crate::profiles::FetchOptions) -> Result<(), String> {
+    let Some(account) = app.try_state::<AccountState>() else { return Err("未启用账号服务".into()) };
+    let inner = account.inner.lock().unwrap();
+    if inner.token.is_none() { return Err("请先登录".into()) }
+    let me = inner.cache.me.as_ref().ok_or("请先刷新账号")?;
+    // Older, non-managed API builds retain their original subscription behaviour.
+    let Some(device) = &me.device else { return Ok(()) };
+    let id = device.installation_id.as_deref().ok_or("本设备尚未激活")?;
+    if !resource_endpoint(&account.base, url, "subscription", id) || device.status != "active" {
+        return Err("托管订阅地址或设备授权无效".into());
+    }
+    opts.auth_token = Some(inner.resources.as_ref().ok_or("设备凭据不可用，请刷新账号")?.pull.clone());
+    opts.user_agent = panel::client_header();
+    opts.device_id = Some(panel::device_id(&app.state::<AppState>(), &account.base));
+    Ok(())
+}
+
+pub fn report_credentials(app: &AppHandle, url: &str) -> Result<Option<(String, u64, String)>, String> {
+    let Some(account) = app.try_state::<AccountState>() else { return Ok(None) };
+    let mut inner = account.inner.lock().unwrap();
+    let Some(me) = inner.cache.me.as_ref() else { return Ok(None) };
+    let Some(device) = &me.device else { return Ok(None) };
+    let id = device.installation_id.as_deref().ok_or("本设备尚未激活")?;
+    if !resource_endpoint(&account.base, url, "usage", id) { return Ok(None) }
+    if device.status != "active" { return Err("本设备授权已失效".into()) }
+    let key = format!("{}|{}", account.key, me.member.id);
+    let r = inner.resources.as_mut().ok_or("上报凭据不可用")?;
+    r.sequence = r.sequence.checked_add(1).filter(|s| *s <= 9_007_199_254_740_991).ok_or("上报序号已用尽，请重新激活设备")?;
+    // Persist before sending: a restart or timeout must never reuse a sequence.
+    secure_store::save_resources(&app.state::<AppState>().dirs.root, &key, &serde_json::to_string(r).map_err(|e| e.to_string())?)?;
+    Ok(Some((r.report.clone(), r.sequence, panel::device_id(&app.state::<AppState>(), &account.base))))
+}
+
+pub fn assert_proxy_allowed(app: &AppHandle) -> Result<(), String> {
+    let Some(account) = app.try_state::<AccountState>() else { return Ok(()) };
+    let state = app.state::<AppState>();
+    let active = state.settings().active_profile;
+    if !state.profiles.lock().unwrap().items.iter().any(|p| p.managed && Some(&p.id) == active.as_ref()) { return Ok(()) }
+    let inner = account.inner.lock().unwrap();
+    if inner.cache.me.as_ref().is_some_and(|m| m.device.is_some() && (matches!(m.subscription.status.as_str(), "none" | "expired" | "disabled") || m.device.as_ref().is_some_and(|d| d.status == "revoked"))) {
+        return Err("订阅或设备授权已失效，请刷新账号或续费".into());
+    }
+    Ok(())
 }
 
 async fn apply_subscription(app: &AppHandle, me: &Me) -> Result<(), String> {
@@ -477,20 +632,23 @@ async fn apply_subscription(app: &AppHandle, me: &Me) -> Result<(), String> {
             let name = me.subscription.plan.as_ref().map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "我的订阅".to_string());
             crate::commands::import_managed_profile(app, url, &name).await.map(|_| ())
         }
-        // 用户在网页上重置了订阅令牌，换成新地址
-        (Some(url), Some(p)) if p.url != url => {
-            {
-                let mut profiles = state.profiles.lock().unwrap();
-                if let Some(item) = profiles.items.iter_mut().find(|x| x.id == p.id) {
-                    item.url = url.to_string();
-                }
-            }
-            state.save_profiles()?;
-            crate::commands::update_profile_inner(app, &p.id).await.map(|_| ())
+        (Some(url), Some(p)) if p.url != url || p.account_revision != me.subscription.revision => {
+            crate::commands::update_managed_url(app, &p.id, url).await.map(|_| ())
+        }
+        (None, Some(_)) if me.device.is_some() => {
+            if assert_proxy_allowed(app).is_err() { crate::commands::stop_core(app.clone()).await?; }
+            Ok(())
         }
         (None, Some(p)) => crate::commands::remove_profile(app, &p.id).await,
         _ => Ok(()),
+    }?;
+    if me.subscription.url.is_some() {
+        if let Some(p) = state.profiles.lock().unwrap().items.iter_mut().find(|p| p.managed) {
+            p.account_revision = me.subscription.revision.clone();
+        }
+        state.save_profiles()?;
     }
+    Ok(())
 }
 
 /// 向后台刷新账号。连不上时保留上次的数据和正在运行的代理；令牌失效时要求重新登录，同样不断开代理。
@@ -502,6 +660,7 @@ async fn refresh(app: &AppHandle) -> Result<AccountStatus, String> {
     };
     match c.me(&token).await {
         Ok(me) => {
+            if account.inner.lock().unwrap().token.as_deref() != Some(token.as_str()) { return Ok(account.status()) }
             {
                 let mut inner = account.inner.lock().unwrap();
                 inner.cache.me = Some(me.clone());
@@ -565,12 +724,51 @@ pub async fn account_refresh(app: AppHandle) -> Result<AccountStatus, String> {
     refresh(&app).await
 }
 
+#[tauri::command]
+pub async fn account_devices(app: AppHandle) -> Result<Value, String> {
+    let c = client(&app)?;
+    let token = app.state::<AccountState>().inner.lock().unwrap().token.clone().ok_or("请先登录")?;
+    Ok(c.devices(&token).await?)
+}
+
+#[tauri::command]
+pub async fn account_activate(app: AppHandle) -> Result<AccountStatus, String> {
+    let account = app.try_state::<AccountState>().ok_or("这个版本没有启用账号")?;
+    let me = account.inner.lock().unwrap().cache.me.clone().ok_or("请先登录")?;
+    sync_managed(&app, &me, true).await?;
+    app.state::<AccountState>().inner.lock().unwrap().sync_error = None;
+    emit(&app);
+    Ok(app.state::<AccountState>().status())
+}
+
+#[tauri::command]
+pub async fn account_network_grant(app: AppHandle) -> Result<AccountStatus, String> {
+    let c = client(&app)?;
+    let token = app.state::<AccountState>().inner.lock().unwrap().token.clone().ok_or("请先登录")?;
+    c.network_grant(&token).await?;
+    let status = refresh(&app).await?;
+    let id = app.state::<AppState>().profiles.lock().unwrap().items.iter().find(|p| p.managed).map(|p| p.id.clone());
+    if let Some(id) = id { crate::commands::update_profile_inner(&app, &id).await?; }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn account_revoke_device(app: AppHandle, id: String) -> Result<AccountStatus, String> {
+    let account = app.try_state::<AccountState>().ok_or("这个版本没有启用账号")?;
+    let token = account.inner.lock().unwrap().token.clone().ok_or("请先登录")?;
+    let own = account.inner.lock().unwrap().cache.me.as_ref().and_then(|m| m.device.as_ref()).and_then(|d| d.installation_id.as_ref()).is_some_and(|i| i == &id);
+    client(&app)?.revoke_device(&token, &id).await?;
+    if own { return account_logout(app).await }
+    refresh(&app).await
+}
+
 /// 主动退出：吊销令牌、停止内核并清掉系统代理、移除账号的订阅。后台连不上也要完成本机部分。
 #[tauri::command]
 pub async fn account_logout(app: AppHandle) -> Result<AccountStatus, String> {
     let c = client(&app)?;
     let state = app.state::<AppState>();
     let account = app.state::<AccountState>();
+    let _guard = account.sync_lock.lock().await;
     let token = account.inner.lock().unwrap().token.take();
     if let Some(token) = token {
         if let Err(e) = c.logout(&token).await {
@@ -586,6 +784,7 @@ pub async fn account_logout(app: AppHandle) -> Result<AccountStatus, String> {
     {
         let mut inner = account.inner.lock().unwrap();
         inner.cache = AccountCache::default();
+        inner.resources = None;
         inner.offline = false;
         inner.last_error = None;
         inner.sync_error = None;
@@ -680,6 +879,8 @@ mod tests {
             base: "https://sub.example.com".into(),
             key: "k".into(),
             inner: Mutex::new(Inner { token: Some("nbc_secret".into()), ..Default::default() }),
+            sync_lock: tokio::sync::Mutex::new(()),
+            last_focus_refresh: Mutex::new(Instant::now()),
         };
         let status = account.status();
         assert!(status.logged_in);
@@ -699,5 +900,26 @@ mod tests {
         assert_eq!(me.subscription.expires_at, Some(100));
         assert_eq!(me.notices.len(), 1);
         assert_eq!(me.notices[0].url, "");
+    }
+
+    #[test]
+    fn resource_credentials_are_scoped_to_origin_path_and_installation() {
+        let base = "https://sub.example.com/panel";
+        assert!(resource_endpoint(base, "https://sub.example.com/panel/api/v1/subscription.php?i=abc", "subscription", "abc"));
+        for invalid in [
+            "https://evil.example/panel/api/v1/subscription.php?i=abc",
+            "http://sub.example.com/panel/api/v1/subscription.php?i=abc",
+            "https://sub.example.com/panel/api/v1/usage.php?i=abc",
+            "https://sub.example.com/panel/api/v1/subscription.php?i=other",
+            "https://sub.example.com/panel/api/v1/subscription.php?i=abc&i=other",
+            "https://user@sub.example.com/panel/api/v1/subscription.php?i=abc",
+        ] { assert!(!resource_endpoint(base, invalid, "subscription", "abc"), "{invalid}"); }
+    }
+
+    #[test]
+    fn only_session_invalid_forces_relogin() {
+        assert!(AccountError::Api { status: 401, code: "session_invalid".into(), message: "".into() }.is_session_invalid());
+        assert!(!AccountError::Api { status: 401, code: "invalid_credentials".into(), message: "".into() }.is_session_invalid());
+        assert!(!AccountError::Api { status: 403, code: "device_revoked".into(), message: "".into() }.is_session_invalid());
     }
 }
