@@ -132,6 +132,8 @@ export async function createTauriBackend(): Promise<Backend> {
     accountRevokeDevice: (id) => invoke('account_revoke_device', { id }),
     accountLogout: () => invoke('account_logout'),
     accountDismissNotice: (id) => invoke('account_dismiss_notice', { id }),
+    checkAppUpdate: () => invoke('check_app_update'),
+    installAppUpdate: () => invoke('install_app_update'),
     setPanelConsent: (id, level) => invoke('set_panel_consent', { id, level }),
     reportPanel: (id) => invoke('report_panel', { id }),
     dismissPanelNotice: (id, noticeId) => invoke('dismiss_panel_notice', { id, noticeId }),

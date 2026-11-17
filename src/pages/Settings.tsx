@@ -19,6 +19,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useApp } from '../store/app';
+import { useUpdate } from '../store/update';
 import { ConnectionModeSelector } from '../components/ConnectionModeSelector';
 import { Badge, Button, Card, cn, Dialog, Field, IconButton, Input, PageHeader, Segmented, Select, Switch, Textarea } from '../components/ui';
 import type { AccountDevice, DnsOverride, NetInterface, Settings as S, TunOptions } from '../lib/types';
@@ -91,17 +92,18 @@ function AccountRows() {
   };
   return (
     <>
-      <Row title={me.member.username} desc={me.member.email || '未绑定邮箱，无法自助找回密码'}>
+      <Row title={me.member.username} desc={`${me.member.email || '未绑定邮箱，无法自助找回密码'}${endpointHost(account.endpoint) ? ` · 服务器 ${endpointHost(account.endpoint)}` : ''}`}>
         <Button size="sm" variant="ghost" onClick={() => open(me.links.member)}>用户中心</Button>
         <Button size="sm" variant="ghost" onClick={() => setConfirm(true)}>退出登录</Button>
       </Row>
       <Row
         title={<span className="flex items-center gap-2">{sub.plan?.name || '订阅'}<Badge tone={sub.status === 'active' ? 'good' : sub.status === 'none' ? 'neutral' : 'warn'}>{SUBSCRIPTION_LABEL[sub.status] ?? sub.status}</Badge></span>}
-        desc={account.offline ? `暂时连不上账号服务，显示的是上次的数据${sub.expiresAt ? ` · 到期 ${new Date(sub.expiresAt * 1000).toLocaleDateString()}` : ''}` : sub.expiresAt ? `到期 ${new Date(sub.expiresAt * 1000).toLocaleDateString()}` : sub.status === 'none' ? '购买或兑换后，订阅会自动导入' : '不限到期时间'}
+        desc={account.offline ? `暂时连不上账号服务，显示的是上次的数据${sub.expiresAt ? ` · 到期 ${new Date(sub.expiresAt * 1000).toLocaleDateString()}` : ''}${account.usableUntil ? ` · 离线可用至 ${new Date(account.usableUntil * 1000).toLocaleString()}` : ''}` : sub.expiresAt ? `到期 ${new Date(sub.expiresAt * 1000).toLocaleDateString()}` : sub.status === 'none' ? '购买或兑换后，订阅会自动导入' : '不限到期时间'}
       >
         <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} loading={busy} onClick={() => void refresh()}>刷新</Button>
         <Button size="sm" onClick={() => open(me.links.shop)}>{sub.status === 'none' ? '购买套餐' : '续费'}</Button>
       </Row>
+      {account.accessBlock && <div className="px-4 py-2.5 text-xs text-bad">托管订阅已停用：{account.accessBlock}</div>}
       {account.syncError && <div className="px-4 py-2.5 text-xs text-bad">订阅导入失败：{account.syncError}</div>}
       {me.device && <AccountDevices />}
       <Dialog
@@ -537,61 +539,35 @@ function UpdateRow() {
   const info = useApp((s) => s.info);
   const settings = useApp((s) => s.settings);
   const { backend, toast, patchSettings } = useApp.getState();
-  const [state, setState] = useState<{ phase: 'idle' | 'checking' | 'available' | 'downloading'; version?: string; notes?: string; progress?: number }>({ phase: 'idle' });
+  const update = useUpdate((s) => s.update);
+  const checking = useUpdate((s) => s.phase === 'checking');
   const check = async () => {
     if (backend?.kind !== 'tauri') return toast('info', '浏览器预览不支持在线更新');
-    setState({ phase: 'checking' });
     try {
-      const { check } = await import('@tauri-apps/plugin-updater');
-      const u = await check();
-      if (!u) {
-        toast('success', '已是最新版本');
-        setState({ phase: 'idle' });
-        return;
-      }
-      setState({ phase: 'available', version: u.version, notes: u.body });
+      const found = await useUpdate.getState().check(backend, true);
+      if (!found) toast('success', '已是最新版本');
     } catch (e) {
       toast('error', `检查更新失败：${e}`);
-      setState({ phase: 'idle' });
     }
-  };
-  const install = async () => {
-    const { check } = await import('@tauri-apps/plugin-updater');
-    const { relaunch } = await import('@tauri-apps/plugin-process');
-    const u = await check();
-    if (!u) return;
-    let total = 0;
-    let got = 0;
-    setState((s) => ({ ...s, phase: 'downloading', progress: 0 }));
-    await u.downloadAndInstall((e) => {
-      if (e.event === 'Started') total = e.data.contentLength ?? 0;
-      if (e.event === 'Progress') {
-        got += e.data.chunkLength;
-        setState((s) => ({ ...s, progress: total ? got / total : 0 }));
-      }
-    });
-    await relaunch();
   };
   return (
     <>
       <Row title={`AuraClash ${info?.appVersion ?? ''}`} desc="基于 mihomo 内核的开源代理客户端 · GPL-3.0">
-        <label className="flex items-center gap-2 text-xs text-muted">
+        <label className="flex items-center gap-2 text-xs text-muted" title="关闭后普通更新不再提醒；重要更新和必须更新照常提醒">
           <Switch checked={!!settings?.autoCheckUpdate} onChange={(v) => void patchSettings({ autoCheckUpdate: v })} />
-          自动检查
+          提醒新版本
         </label>
-        <Button size="sm" loading={state.phase === 'checking'} icon={<RefreshCw className="size-3.5" />} onClick={() => void check()}>
+        <Button size="sm" loading={checking} icon={<RefreshCw className="size-3.5" />} onClick={() => void check()}>
           检查更新
         </Button>
       </Row>
-      {state.phase === 'available' || state.phase === 'downloading' ? (
-        <div className="space-y-2 px-4 py-3">
-          <div className="text-[13px] font-medium">新版本 {state.version}</div>
-          {state.notes && <div className="max-h-32 overflow-auto text-xs whitespace-pre-wrap text-muted">{state.notes}</div>}
-          <Button size="sm" variant="primary" loading={state.phase === 'downloading'} onClick={() => void install()}>
-            {state.phase === 'downloading' ? `下载中 ${Math.round((state.progress ?? 0) * 100)}%` : '下载并重启安装'}
+      {update && (
+        <Row title={`新版本 ${update.version}`} desc={update.importance === 'normal' ? '可以随时更新' : update.importance === 'important' ? '重要更新，建议尽快安装' : '必须更新才能继续使用'}>
+          <Button size="sm" variant="primary" onClick={() => useUpdate.getState().setOpen(true)}>
+            查看并更新
           </Button>
-        </div>
-      ) : null}
+        </Row>
+      )}
     </>
   );
 }
@@ -1031,4 +1007,14 @@ export function Settings() {
       </Dialog>
     </>
   );
+}
+
+/** 账号服务地址只显示主机名 */
+function endpointHost(endpoint?: string | null): string {
+  if (!endpoint) return '';
+  try {
+    return new URL(endpoint).host;
+  } catch {
+    return '';
+  }
 }

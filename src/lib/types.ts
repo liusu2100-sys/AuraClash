@@ -293,6 +293,8 @@ export interface PanelNotice {
   level: 'info' | 'warn' | 'error' | string;
   url: string;
   createdAt: number;
+  /** 后台要求弹窗提醒（只弹一次） */
+  popup?: boolean;
 }
 
 export interface PanelLink {
@@ -331,7 +333,8 @@ export interface AccountMe {
   member: AccountMember;
   subscription: AccountSubscription;
   entitlements: { ads: boolean; proxyAllowed?: boolean };
-  links: { member: string; shop: string };
+  /** notices：网页公告页，旧后台没有 */
+  links: { member: string; shop: string; notices?: string };
   notices: PanelNotice[];
 }
 
@@ -353,6 +356,12 @@ export interface AccountStatus {
   offline: boolean;
   lastError?: string | null;
   syncError?: string | null;
+  /** 托管订阅现在不能用的原因（到期、停用、离线太久、系统时间被往回调）；为空表示可以用 */
+  accessBlock?: string | null;
+  /** 凭有效期凭证，托管订阅最晚能用到什么时候（Unix 秒） */
+  usableUntil?: number | null;
+  /** 现在连的账号服务地址；域名被封时会自动换成备用地址 */
+  endpoint?: string | null;
 }
 
 export interface AccountConfig {
@@ -554,4 +563,19 @@ export interface NATResult {
   udp: boolean;
   latencyMs: number;
   detail?: string;
+}
+
+/** 客户端更新（运营版走账号服务的更新接口） */
+export interface AppUpdate {
+  version: string;
+  currentVersion: string;
+  notes: string;
+  date?: string | null;
+  /** normal 可跳过；important 每次启动提醒；forced 低于最低版本且过了强制时间，必须更新 */
+  importance: 'normal' | 'important' | 'forced';
+  minimumVersion?: string | null;
+  /** 强制更新的时间（Unix 秒） */
+  enforceAt?: number | null;
+  /** 在线更新失败时手动下载的网页 */
+  downloadPage?: string | null;
 }

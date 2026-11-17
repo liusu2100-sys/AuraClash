@@ -1,6 +1,7 @@
 // 数据源抽象：Tauri 真实后端与浏览器模拟后端实现同一接口
 
 import type {
+  AppUpdate,
   ProtectionStatus,
   GuardStatus,
   AccountConfig,
@@ -110,11 +111,15 @@ export interface Backend {
   accountRevokeDevice(id: string): Promise<AccountStatus>;
   accountLogout(): Promise<AccountStatus>;
   accountDismissNotice(id: string): Promise<AccountStatus>;
+  /** 检查客户端更新；没有更新返回 null */
+  checkAppUpdate(): Promise<AppUpdate | null>;
+  /** 下载并安装上次检查到的更新，成功后应用会重启 */
+  installAppUpdate(): Promise<void>;
   setPanelConsent(id: string, level: Exclude<PanelConsent, ''>): Promise<Profile>;
   reportPanel(id: string): Promise<Profile>;
   dismissPanelNotice(id: string, noticeId: string): Promise<void>;
   onEvent<T>(
-    name: 'guard-changed' | 'protection-changed' | 'connection-changed' | 'account-changed' | 'settings-changed' | 'core-status' | 'core-config-changed' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice',
+    name: 'guard-changed' | 'protection-changed' | 'connection-changed' | 'account-changed' | 'settings-changed' | 'core-status' | 'core-config-changed' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice' | 'app-update-progress',
     cb: (payload: T) => void,
   ): Unsubscribe;
 

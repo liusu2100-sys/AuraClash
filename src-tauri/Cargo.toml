@@ -28,6 +28,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1.0.104"
+# 有效期凭证的 Ed25519 验签。rustls 已经在用它，这里不会多编译一份
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23.1"
 if-addrs = "0.15.0"
 log = "0.4.34"

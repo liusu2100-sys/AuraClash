@@ -1,6 +1,7 @@
 //! 账号：在客户端内注册、登录，并自动导入账号的订阅。接口规范见 docs/ACCOUNT_API.md。
 //!
 //! 只有构建时设置了 AURA_API_BASE 才启用；没有设置时应用和以前一样，不需要登录。
+//! AURA_API_BASE 可以写多个地址（逗号分开），域名被封时自动换用，见 endpoints.rs。
 //! 密码只在这里经 HTTPS 发给后台，不保存也不写日志。令牌由 secure_store 保存，前端拿不到。
 
 use crate::panel::{self, PanelNotice};
@@ -10,7 +11,8 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -90,6 +92,8 @@ impl ResourceCredentials {
 pub struct Links {
     pub member: String,
     pub shop: String,
+    /// 网页公告页（全部历史公告）。旧后台没有这个字段时为空
+    pub notices: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -102,6 +106,10 @@ pub struct Me {
     pub entitlements: Entitlements,
     pub links: Links,
     pub notices: Vec<PanelNotice>,
+    /// 后台签名的有效期凭证，见 lease.rs。旧后台没有
+    pub lease: Option<String>,
+    /// 后台签名的地址列表，见 endpoints.rs。旧后台没有
+    pub endpoints: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -111,6 +119,11 @@ pub struct ServerConfig {
     pub brand: String,
     pub registration_enabled: bool,
     pub invite_required: bool,
+    /// 有效期凭证的验签公钥（标准 base64）。构建时没写死公钥的版本，首次登录时记下它
+    pub lease_public_key: Option<String>,
+    pub operator_id: String,
+    /// 后台签名的地址列表
+    pub endpoints: Option<String>,
 }
 
 /// 给界面的账号状态。不含令牌。
@@ -128,6 +141,12 @@ pub struct AccountStatus {
     pub last_error: Option<String>,
     /// 账号的订阅导入失败的原因。不影响登录
     pub sync_error: Option<String>,
+    /// 托管订阅现在不能用的原因（到期、停用、离线太久、时间被往回调）。为空表示可以用或没有托管订阅
+    pub access_block: Option<String>,
+    /// 凭有效期凭证，托管订阅最晚能用到什么时候（Unix 秒）。离线时显示给用户
+    pub usable_until: Option<i64>,
+    /// 现在连的账号服务地址
+    pub endpoint: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -135,6 +154,13 @@ pub struct AccountStatus {
 struct AccountCache {
     me: Option<Me>,
     dismissed: Vec<String>,
+    /// 见过的最晚时间（本机时间或凭证签发时间）。系统时间比它早很多，说明被往回调了
+    max_seen: i64,
+    /// 后台签名的地址列表原文和版本。每次启动重新验签，改过就不认
+    endpoints: Option<String>,
+    endpoints_version: u64,
+    /// 上次能连上的地址，下次先试它
+    active_endpoint: String,
 }
 
 #[derive(Default)]
@@ -145,11 +171,27 @@ struct Inner {
     offline: bool,
     last_error: Option<String>,
     sync_error: Option<String>,
+    access_block: Option<String>,
+    /// 有效期凭证的验签公钥：构建时写死的，或首次登录时记下的。为空时按旧规则，只看后台返回的状态
+    lease_key: Option<Vec<u8>>,
+    /// 验签通过的地址列表（主域名在前）
+    signed_endpoints: Vec<String>,
+    /// 上次推进“见过的最晚时间”的时刻（单调时钟），用来累计运行时长
+    last_tick: Option<Instant>,
+    /// 已经写进缓存文件的 max_seen，控制每分钟最多写一次
+    seen_saved: i64,
 }
 
 /// 账号的运行状态，只有启用账号的版本才注册。
 pub struct AccountState {
+    /// 本机身份用的地址（第一个内置地址）：钥匙串条目和设备 ID 按它算，换域名也不变
     base: String,
+    /// 构建时写入的全部地址
+    built_in: Vec<String>,
+    /// 现在用的地址，请求成功时更新
+    active: Arc<Mutex<String>>,
+    /// 上次是不是经本地代理才连上账号服务的
+    via_proxy: Arc<AtomicBool>,
     key: String,
     inner: Mutex<Inner>,
     sync_lock: tokio::sync::Mutex<()>,
@@ -167,7 +209,18 @@ impl AccountState {
             offline: inner.offline,
             last_error: inner.last_error.clone(),
             sync_error: inner.sync_error.clone(),
+            access_block: inner.access_block.clone(),
+            usable_until: inner.lease_key.as_ref().and_then(|key| {
+                let lease = inner.cache.me.as_ref()?.lease.as_deref()?;
+                crate::lease::verify(lease, key).filter(|c| c.allow).map(|c| c.until)
+            }),
+            endpoint: Some(self.active.lock().unwrap().clone()),
         }
+    }
+
+    /// 可信地址：签名列表加内置地址
+    fn trusted(&self) -> Vec<String> {
+        crate::endpoints::trusted(&self.inner.lock().unwrap().signed_endpoints, &self.built_in)
     }
 }
 
@@ -219,17 +272,20 @@ pub fn normalize_base(raw: &str) -> Option<String> {
     Some(u.as_str().trim_end_matches('/').to_string())
 }
 
-/// 构建时用 AURA_API_BASE 指定后台地址。调试构建也可以在运行时用同名环境变量覆盖。
+/// 构建时用 AURA_API_BASE 指定的第一个后台地址（本机身份按它算）。调试构建也可以在运行时用同名环境变量覆盖。
 pub fn configured_base() -> Option<String> {
-    let runtime = if cfg!(debug_assertions) { std::env::var("AURA_API_BASE").ok() } else { None };
-    normalize_base(runtime.as_deref().or(option_env!("AURA_API_BASE"))?)
+    crate::endpoints::built_in().into_iter().next()
 }
 
 fn http(proxy_port: Option<u16>) -> Result<reqwest::Client, AccountError> {
+    http_with(proxy_port, Duration::from_secs(20), Duration::from_secs(8))
+}
+
+fn http_with(proxy_port: Option<u16>, total: Duration, connect: Duration) -> Result<reqwest::Client, AccountError> {
     let mut b = reqwest::Client::builder()
         .user_agent(panel::client_header())
-        .timeout(Duration::from_secs(20))
-        .connect_timeout(Duration::from_secs(8))
+        .timeout(total)
+        .connect_timeout(connect)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
     // 与订阅下载同一原因：安卓不能走未初始化的平台证书校验器
@@ -243,11 +299,44 @@ fn http(proxy_port: Option<u16>) -> Result<reqwest::Client, AccountError> {
     b.build().map_err(|e| AccountError::Local(e.to_string()))
 }
 
-/// 账号接口的客户端。登录时代理可能还没起来，所以先直连；连不上且内核在运行时再经本地代理。
+/// 一次请求的结果，决定能不能换个地址重发。
+enum Attempt {
+    /// 账号接口给了应答（成功或业务错误）
+    Answer(u16, Value),
+    /// 请求确定没到后台：连不上、证书不对、被拦截页或 CDN 挡回。换地址重发是安全的
+    NotSent(String),
+    /// 说不清到没到：连上以后超时或断开、网关报 5xx。读请求可以换地址，写请求不能重发
+    Unknown(String),
+}
+
+fn classify(result: Result<(u16, Value), reqwest::Error>) -> Attempt {
+    match result {
+        // 返回了账号接口的 JSON 才算连上
+        Ok((status, value)) if value.get("ok").is_some_and(Value::is_boolean) => Attempt::Answer(status, value),
+        Ok((status, _)) if (500..600).contains(&status) => Attempt::Unknown(format!("服务暂时不可用（HTTP {status}）")),
+        Ok((status, _)) => Attempt::NotSent(format!("服务返回了无法识别的内容（HTTP {status}）")),
+        Err(e) if e.is_connect() => Attempt::NotSent(network_reason(e)),
+        Err(e) => Attempt::Unknown(network_reason(e)),
+    }
+}
+
+/// 探测地址时用的超时，比正式请求短：只是看谁能连上
+const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 账号接口的客户端。
+///
+/// 先用上次能用的地址；连不上时同时探测其余地址（先直连，都不行且内核在运行时再经本地代理，
+/// 节点还能用时国内对域名的封锁就影响不到），谁先应答用谁，再只向它发一次真正的请求。
+/// 登录、注册这类写请求只有在确定没到后台时才换地址，不会重复提交。
 pub struct AccountClient {
-    base: String,
+    bases: Vec<String>,
     proxy_port: Option<u16>,
     device_id: String,
+    /// 请求成功时写入用的地址
+    active: Option<Arc<Mutex<String>>>,
+    /// 上次是不是经代理才连上的；是的话下次先走代理，省掉直连超时
+    via_proxy: Option<Arc<AtomicBool>>,
 }
 
 pub struct LoginOutcome {
@@ -257,11 +346,22 @@ pub struct LoginOutcome {
 
 impl AccountClient {
     pub fn new(base: &str, proxy_port: Option<u16>, device_id: &str) -> Self {
-        AccountClient { base: base.trim_end_matches('/').to_string(), proxy_port, device_id: device_id.to_string() }
+        Self::with_bases(vec![base.trim_end_matches('/').to_string()], proxy_port, device_id, None)
     }
 
-    async fn once(&self, client: &reqwest::Client, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<(u16, Value), reqwest::Error> {
-        let url = format!("{}/api/v1/{path}", self.base);
+    /// 按顺序尝试多个地址；成功时把用到的地址写进 active。
+    pub fn with_bases(bases: Vec<String>, proxy_port: Option<u16>, device_id: &str, active: Option<Arc<Mutex<String>>>) -> Self {
+        AccountClient { bases, proxy_port, device_id: device_id.to_string(), active, via_proxy: None }
+    }
+
+    /// 记住“上次经代理才连上”，下次先走代理。
+    pub fn remember_route(mut self, via_proxy: Arc<AtomicBool>) -> Self {
+        self.via_proxy = Some(via_proxy);
+        self
+    }
+
+    async fn once(&self, client: &reqwest::Client, base: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<(u16, Value), reqwest::Error> {
+        let url = format!("{base}/api/v1/{path}");
         let mut request = match body {
             Some(b) => client.post(&url).json(b),
             None => client.get(&url),
@@ -277,12 +377,36 @@ impl AccountClient {
     }
 
     async fn call(&self, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Value, AccountError> {
-        let direct = self.once(&http(None)?, path, body, token).await;
-        let result = match (direct, self.proxy_port) {
-            (Err(e), Some(port)) if e.is_connect() || e.is_timeout() => self.once(&http(Some(port))?, path, body, token).await,
-            (other, _) => other,
+        let Some(first) = self.bases.first() else { return Err(AccountError::Network("没有可用的服务地址".into())) };
+        let write = body.is_some();
+
+        // 1. 上次能用的地址。上次是经代理才连上的，这次也先走代理
+        let first_proxy = self.proxy_port.filter(|_| self.via_proxy.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)));
+        let last = match classify(self.once(&http(first_proxy)?, first, path, body, token).await) {
+            Attempt::Answer(status, value) => return self.finish(first, first_proxy, status, value),
+            // 写请求可能已经被处理了，换地址重发会重复提交（验证题只能用一次），交给用户重试
+            Attempt::Unknown(reason) if write => return Err(AccountError::Network(reason)),
+            Attempt::NotSent(reason) | Attempt::Unknown(reason) => reason,
         };
-        let (status, value) = result.map_err(|e| AccountError::Network(network_reason(e)))?;
+
+        // 2. 找一个现在能连上的地址：同时探测，谁先应答用谁
+        let Some((base, proxy)) = self.find_reachable(first, first_proxy).await else { return Err(AccountError::Network(last)) };
+
+        // 3. 只向选中的地址发一次真正的请求
+        match classify(self.once(&http(proxy)?, &base, path, body, token).await) {
+            Attempt::Answer(status, value) => self.finish(&base, proxy, status, value),
+            Attempt::NotSent(reason) | Attempt::Unknown(reason) => Err(AccountError::Network(reason)),
+        }
+    }
+
+    /// 记下这次用的地址和走法，把应答转成结果。
+    fn finish(&self, base: &str, proxy: Option<u16>, status: u16, value: Value) -> Result<Value, AccountError> {
+        if let Some(active) = &self.active {
+            *active.lock().unwrap() = base.to_string();
+        }
+        if let Some(flag) = &self.via_proxy {
+            flag.store(proxy.is_some(), Ordering::Relaxed);
+        }
         if status == 200 && value["ok"].as_bool() == Some(true) {
             return Ok(value);
         }
@@ -292,6 +416,42 @@ impl AccountClient {
             }
             _ => Err(AccountError::Network(format!("服务返回了无法识别的内容（HTTP {status}）"))),
         }
+    }
+
+    /// 同时探测还没试过的走法：先直连其余地址，都不通且有代理时再经代理探测全部地址。返回第一个应答的。
+    async fn find_reachable(&self, tried: &str, tried_proxy: Option<u16>) -> Option<(String, Option<u16>)> {
+        let rounds = std::iter::once(None).chain(self.proxy_port.map(Some));
+        for proxy in rounds {
+            let candidates: Vec<String> = self.bases.iter().filter(|b| !(proxy == tried_proxy && b.as_str() == tried)).cloned().collect();
+            if let Some(base) = self.race(proxy, candidates).await {
+                return Some((base, proxy));
+            }
+        }
+        None
+    }
+
+    /// 向每个地址同时请求公开的配置接口，返回最先给出账号接口应答的地址；其余请求随之取消。
+    async fn race(&self, proxy: Option<u16>, bases: Vec<String>) -> Option<String> {
+        if bases.is_empty() {
+            return None;
+        }
+        let client = http_with(proxy, PROBE_TIMEOUT, PROBE_CONNECT_TIMEOUT).ok()?;
+        let mut probes = tokio::task::JoinSet::new();
+        for base in bases {
+            let client = client.clone();
+            let device = self.device_id.clone();
+            probes.spawn(async move {
+                let response = client.get(format!("{base}/api/v1/config.php")).header("X-Aura-Device", device).header("X-Aura-Client", panel::client_header()).send().await.ok()?;
+                let value = response.json::<Value>().await.ok()?;
+                value.get("ok").is_some_and(Value::is_boolean).then_some(base)
+            });
+        }
+        while let Some(done) = probes.join_next().await {
+            if let Ok(Some(base)) = done {
+                return Some(base);
+            }
+        }
+        None
     }
 
     pub async fn config(&self) -> Result<ServerConfig, AccountError> {
@@ -461,7 +621,8 @@ fn emit(app: &AppHandle) {
 
 /// 应用启动时调用。没有配置后台地址时什么都不做。
 pub fn init(app: &AppHandle) {
-    let Some(base) = configured_base() else { return };
+    let built_in = crate::endpoints::built_in();
+    let Some(base) = built_in.first().cloned() else { return };
     let state = app.state::<AppState>();
     let host = url::Url::parse(&base).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
     let key = format!("{}|{host}", app.config().identifier);
@@ -470,7 +631,29 @@ pub fn init(app: &AppHandle) {
         Ok(token) => inner.token = token,
         Err(e) => inner.last_error = Some(e),
     }
-    app.manage(AccountState { base, key, inner: Mutex::new(inner), sync_lock: tokio::sync::Mutex::new(()), last_focus_refresh: Mutex::new(Instant::now()) });
+    inner.lease_key = crate::lease::built_in_key().or_else(|| {
+        secure_store::load_resources(&state.dirs.root, &lease_key_name(&key)).ok().flatten().and_then(|raw| crate::lease::decode_key(&raw))
+    });
+    // 上次存下的签名列表：重新验签，改过或换了公钥就不认
+    if let (Some(doc), Some(key)) = (inner.cache.endpoints.clone(), inner.lease_key.clone()) {
+        let operator = inner.cache.me.as_ref().map(|m| m.operator_id.clone()).unwrap_or_default();
+        match crate::lease::verify_endpoints(&doc, &key).filter(|l| l.ver == inner.cache.endpoints_version).and_then(|l| crate::endpoints::accept(&l, 0, &operator)) {
+            Some(list) => inner.signed_endpoints = list,
+            None => { inner.cache.endpoints = None; inner.cache.endpoints_version = 0; }
+        }
+    }
+    let trusted = crate::endpoints::trusted(&inner.signed_endpoints, &built_in);
+    let active = if trusted.contains(&inner.cache.active_endpoint) { inner.cache.active_endpoint.clone() } else { trusted.first().cloned().unwrap_or_else(|| base.clone()) };
+    app.manage(AccountState {
+        base,
+        built_in,
+        active: Arc::new(Mutex::new(active)),
+        via_proxy: Arc::new(AtomicBool::new(false)),
+        key,
+        inner: Mutex::new(inner),
+        sync_lock: tokio::sync::Mutex::new(()),
+        last_focus_refresh: Mutex::new(Instant::now()),
+    });
 
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -478,6 +661,9 @@ pub fn init(app: &AppHandle) {
             let logged_in = handle.state::<AccountState>().inner.lock().unwrap().token.is_some();
             if logged_in {
                 let _ = refresh(&handle).await;
+            } else {
+                // 登录失效后不再刷新，但已经下载的托管订阅照样要到点停用
+                enforce_access(&handle).await;
             }
             let jitter = uuid::Uuid::new_v4().as_bytes()[0] as u64 % 31;
             tokio::time::sleep(REFRESH_INTERVAL + Duration::from_secs(jitter)).await;
@@ -499,7 +685,73 @@ fn client(app: &AppHandle) -> Result<AccountClient, String> {
     let account = app.try_state::<AccountState>().ok_or("这个版本没有启用账号")?;
     let device = panel::device_id(&state, &account.base);
     let proxy = crate::core::is_alive(&state).then(|| state.settings().mixed_port);
-    Ok(AccountClient::new(&account.base, proxy, &device))
+    let active = account.active.lock().unwrap().clone();
+    let bases = crate::endpoints::candidates(&active, &account.inner.lock().unwrap().signed_endpoints, &account.built_in);
+    Ok(AccountClient::with_bases(bases, proxy, &device, Some(account.active.clone())).remember_route(account.via_proxy.clone()))
+}
+
+/// 采用后台下发的签名地址列表：验签、版本不旧、属于这个后台才用。没有验签公钥时不用，只认内置地址。
+fn adopt_endpoints(app: &AppHandle, doc: Option<&str>, operator: &str) {
+    let Some(doc) = doc else { return };
+    let account = app.state::<AccountState>();
+    let changed = {
+        let mut inner = account.inner.lock().unwrap();
+        let Some(key) = inner.lease_key.clone() else { return };
+        let Some(list) = crate::lease::verify_endpoints(doc, &key) else {
+            log::warn!("账号服务的地址列表验签失败，忽略");
+            return;
+        };
+        let Some(endpoints) = crate::endpoints::accept(&list, inner.cache.endpoints_version, operator) else { return };
+        if inner.cache.endpoints.as_deref() == Some(doc) {
+            false
+        } else {
+            inner.signed_endpoints = endpoints;
+            inner.cache.endpoints = Some(doc.to_string());
+            inner.cache.endpoints_version = list.ver;
+            true
+        }
+    };
+    // 现在用的地址被移出列表时，换成新的主地址
+    let trusted = account.trusted();
+    {
+        let mut active = account.active.lock().unwrap();
+        if !trusted.contains(&active) {
+            if let Some(first) = trusted.first() {
+                *active = first.clone();
+            }
+        }
+    }
+    if changed || remember_active(app) {
+        save_cache(app);
+    }
+}
+
+/// 把这次能连上的地址记进缓存，下次启动先试它。返回是否有变化（调用方负责保存）。
+fn remember_active(app: &AppHandle) -> bool {
+    let account = app.state::<AccountState>();
+    let active = account.active.lock().unwrap().clone();
+    let mut inner = account.inner.lock().unwrap();
+    if inner.cache.active_endpoint == active {
+        return false;
+    }
+    log::info!("账号服务改用 {active}");
+    inner.cache.active_endpoint = active;
+    true
+}
+
+/// 账号服务的地址（上次能用的在前），检查客户端更新时用。没有启用账号的版本返回 None。
+pub fn service_bases(app: &AppHandle) -> Option<Vec<String>> {
+    let account = app.try_state::<AccountState>()?;
+    let active = account.active.lock().unwrap().clone();
+    let signed = account.inner.lock().unwrap().signed_endpoints.clone();
+    Some(crate::endpoints::candidates(&active, &signed, &account.built_in))
+}
+
+/// 托管订阅和上报地址换到现在能连上的地址。不属于账号服务的地址原样返回。
+pub fn route(app: &AppHandle, url: &str) -> String {
+    let Some(account) = app.try_state::<AccountState>() else { return url.to_string() };
+    let active = account.active.lock().unwrap().clone();
+    crate::endpoints::rebase(url, &account.trusted(), &active)
 }
 
 async fn adopt_login(app: &AppHandle, outcome: LoginOutcome) -> Result<AccountStatus, String> {
@@ -522,7 +774,9 @@ async fn adopt_login(app: &AppHandle, outcome: LoginOutcome) -> Result<AccountSt
         inner.sync_error = None;
     }
     save_cache(app);
-    sync_subscription(app, &outcome.me).await;
+    pin_lease_key(app).await;
+    adopt_endpoints(app, outcome.me.endpoints.as_deref(), &outcome.me.operator_id);
+    reconcile(app, &outcome.me).await;
     emit(app);
     Ok(app.state::<AccountState>().status())
 }
@@ -587,7 +841,7 @@ pub fn configure_fetch(app: &AppHandle, url: &str, opts: &mut crate::profiles::F
     // Older, non-managed API builds retain their original subscription behaviour.
     let Some(device) = &me.device else { return Ok(()) };
     let id = device.installation_id.as_deref().ok_or("本设备尚未激活")?;
-    if !resource_endpoint(&account.base, url, "subscription", id) || device.status != "active" {
+    if !account.trusted().iter().any(|base| resource_endpoint(base, url, "subscription", id)) || device.status != "active" {
         return Err("托管订阅地址或设备授权无效".into());
     }
     opts.auth_token = Some(inner.resources.as_ref().ok_or("设备凭据不可用，请刷新账号")?.pull.clone());
@@ -598,11 +852,12 @@ pub fn configure_fetch(app: &AppHandle, url: &str, opts: &mut crate::profiles::F
 
 pub fn report_credentials(app: &AppHandle, url: &str) -> Result<Option<(String, u64, String)>, String> {
     let Some(account) = app.try_state::<AccountState>() else { return Ok(None) };
+    let trusted = account.trusted();
     let mut inner = account.inner.lock().unwrap();
     let Some(me) = inner.cache.me.as_ref() else { return Ok(None) };
     let Some(device) = &me.device else { return Ok(None) };
     let id = device.installation_id.as_deref().ok_or("本设备尚未激活")?;
-    if !resource_endpoint(&account.base, url, "usage", id) { return Ok(None) }
+    if !trusted.iter().any(|base| resource_endpoint(base, url, "usage", id)) { return Ok(None) }
     if device.status != "active" { return Err("本设备授权已失效".into()) }
     let key = format!("{}|{}", account.key, me.member.id);
     let r = inner.resources.as_mut().ok_or("上报凭据不可用")?;
@@ -621,6 +876,147 @@ pub fn assert_proxy_allowed(app: &AppHandle) -> Result<(), String> {
     if inner.cache.me.as_ref().is_some_and(|m| m.device.is_some() && (matches!(m.subscription.status.as_str(), "none" | "expired" | "disabled") || m.device.as_ref().is_some_and(|d| d.status == "revoked"))) {
         return Err("订阅或设备授权已失效，请刷新账号或续费".into());
     }
+    let device = panel::device_id(&state, &account.base);
+    let now = now_secs();
+    if let Some(Err(reason)) = lease_verdict(&inner, &device, now) {
+        return Err(reason);
+    }
+    match version_verdict(&inner, now) {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+// —— 有效期凭证 ——
+
+fn lease_key_name(key: &str) -> String {
+    format!("{key}|lease-public-key")
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// 凭有效期凭证判断托管订阅现在能不能用。None 表示没有验签公钥，按旧规则（只看后台返回的状态）。
+fn lease_verdict(inner: &Inner, device: &str, now: i64) -> Option<Result<i64, String>> {
+    let key = inner.lease_key.as_ref()?;
+    let Some(me) = inner.cache.me.as_ref() else { return Some(Err("请先登录".into())) };
+    let Some(lease) = me.lease.as_deref() else {
+        return Some(Err("账号服务没有返回有效期凭证，请刷新账号；仍然如此请联系客服".into()));
+    };
+    let Some(claims) = crate::lease::verify(lease, key) else {
+        return Some(Err("有效期凭证无效，请联网刷新账号".into()));
+    };
+    Some(crate::lease::evaluate(&claims, &me.member.id, device, now, inner.cache.max_seen).map(|_| claims.until))
+}
+
+/// 凭证里写了最低版本、本机版本更旧、而且过了强制时间：返回原因。屏蔽更新接口绕不过去，因为要求写在签名的凭证里。
+fn version_verdict(inner: &Inner, now: i64) -> Option<String> {
+    let key = inner.lease_key.as_ref()?;
+    let claims = crate::lease::verify(inner.cache.me.as_ref()?.lease.as_deref()?, key)?;
+    crate::lease::version_block(&claims, env!("CARGO_PKG_VERSION"), now.max(inner.cache.max_seen))
+}
+
+/// 把“见过的最晚时间”往前推（本机时间、凭证签发时间、累计运行时长取最晚）。返回要不要写缓存文件。
+fn tick_seen(inner: &mut Inner, now: i64) -> bool {
+    let elapsed = inner.last_tick.map_or(0, |t| t.elapsed().as_secs());
+    inner.last_tick = Some(Instant::now());
+    let iat = inner.cache.me.as_ref().and_then(|m| m.lease.as_deref()).zip(inner.lease_key.as_ref())
+        .and_then(|(lease, key)| crate::lease::verify(lease, key)).map_or(0, |c| c.iat);
+    inner.cache.max_seen = crate::lease::advance_seen(inner.cache.max_seen, elapsed, now, iat);
+    // 每分钟最多写一次文件
+    if inner.cache.max_seen > inner.seen_saved + 60 {
+        inner.seen_saved = inner.cache.max_seen;
+        return true;
+    }
+    false
+}
+
+/// 构建时没写死公钥的版本：首次登录时从后台记下公钥，存进钥匙串，以后只认这一把。
+async fn pin_lease_key(app: &AppHandle) {
+    let account = app.state::<AccountState>();
+    if account.inner.lock().unwrap().lease_key.is_some() { return }
+    let Ok(c) = client(app) else { return };
+    let Ok(config) = c.config().await else { return };
+    let Some(key) = config.lease_public_key.as_deref().and_then(crate::lease::decode_key) else { return };
+    let state = app.state::<AppState>();
+    let raw = base64::engine::general_purpose::STANDARD.encode(&key);
+    if let Err(e) = secure_store::save_resources(&state.dirs.root, &lease_key_name(&account.key), &raw) {
+        log::warn!("保存有效期凭证公钥失败: {e}");
+        return;
+    }
+    account.inner.lock().unwrap().lease_key = Some(key);
+}
+
+/// 刚从后台拿到新状态：凭证不允许就清空托管订阅，允许才去导入或更新。
+async fn reconcile(app: &AppHandle, me: &Me) {
+    if enforce_access(app).await {
+        sync_subscription(app, me).await;
+    }
+}
+
+/// 按有效期凭证执行：到期、停用、离线太久时停代理并删托管订阅；版本太旧（过了强制更新时间）时只停代理，
+/// 订阅留着，更新后直接能用。原因记下来给界面显示。返回现在能不能用。
+/// 同时把“见过的最晚时间”往前推，用来发现系统时间被往回调或停住。
+async fn enforce_access(app: &AppHandle) -> bool {
+    let Some(account) = app.try_state::<AccountState>() else { return true };
+    let device = panel::device_id(&app.state::<AppState>(), &account.base);
+    let now = now_secs();
+    let (verdict, outdated, save) = {
+        let mut inner = account.inner.lock().unwrap();
+        // 先判断再推进：刚拿到新凭证时 max_seen 取签发时间，不会把“本机时间比服务器慢一点”误判成回拨
+        let verdict = lease_verdict(&inner, &device, now);
+        let save = tick_seen(&mut inner, now);
+        let outdated = version_verdict(&inner, now);
+        (verdict, outdated, save)
+    };
+    if save {
+        save_cache(app);
+    }
+    let expired = match verdict {
+        Some(Err(reason)) => Some(reason),
+        _ => None,
+    };
+    if expired.is_some() {
+        let has_managed = app.state::<AppState>().profiles.lock().unwrap().items.iter().any(|p| p.managed);
+        if has_managed {
+            if let Err(e) = clear_managed(app).await {
+                log::warn!("停用托管订阅失败: {e}");
+            }
+        }
+    } else if outdated.is_some() {
+        if let Err(e) = stop_managed(app).await {
+            log::warn!("停止代理失败: {e}");
+        }
+    }
+    let blocked = expired.or(outdated);
+    let ok = blocked.is_none();
+    account.inner.lock().unwrap().access_block = blocked;
+    ok
+}
+
+/// 正在用托管订阅时停掉代理，订阅本身不动。
+async fn stop_managed(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let active = state.settings().active_profile;
+    let managed_active = state.profiles.lock().unwrap().items.iter().any(|p| p.managed && Some(&p.id) == active.as_ref());
+    if managed_active && crate::core::is_alive(&state) {
+        crate::commands::stop_core(app.clone()).await?;
+    }
+    Ok(())
+}
+
+/// 停掉正在用托管订阅的代理，删掉所有托管订阅。用户自己导入的配置不动。
+async fn clear_managed(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let active = state.settings().active_profile;
+    let managed: Vec<String> = state.profiles.lock().unwrap().items.iter().filter(|p| p.managed).map(|p| p.id.clone()).collect();
+    if managed.iter().any(|id| Some(id) == active.as_ref()) {
+        crate::commands::stop_core(app.clone()).await?;
+    }
+    for id in managed {
+        crate::commands::remove_profile(app, &id).await?;
+    }
     Ok(())
 }
 
@@ -636,7 +1032,9 @@ async fn apply_subscription(app: &AppHandle, me: &Me) -> Result<(), String> {
             crate::commands::update_managed_url(app, &p.id, url).await.map(|_| ())
         }
         (None, Some(_)) if me.device.is_some() => {
-            if assert_proxy_allowed(app).is_err() { crate::commands::stop_core(app.clone()).await?; }
+            // 后台明确说到期、停用或设备被移除：停代理并删掉托管订阅，续费或重新激活后会自动重新导入。
+            // 只是还没激活（例如需要换新凭据）时不删
+            if assert_proxy_allowed(app).is_err() { clear_managed(app).await?; }
             Ok(())
         }
         (None, Some(p)) => crate::commands::remove_profile(app, &p.id).await,
@@ -668,7 +1066,12 @@ async fn refresh(app: &AppHandle) -> Result<AccountStatus, String> {
                 inner.last_error = None;
             }
             save_cache(app);
-            sync_subscription(app, &me).await;
+            pin_lease_key(app).await;
+            adopt_endpoints(app, me.endpoints.as_deref(), &me.operator_id);
+            if remember_active(app) {
+                save_cache(app);
+            }
+            reconcile(app, &me).await;
         }
         Err(e) if e.is_session_invalid() => {
             let state = app.state::<AppState>();
@@ -686,6 +1089,12 @@ async fn refresh(app: &AppHandle) -> Result<AccountStatus, String> {
             inner.last_error = Some(e.to_string());
         }
     }
+    // 连不上后台、登录失效时，凭上一次的有效期凭证判断：离线太久或已经到期就停用。
+    // 拿到新状态的情况已经在 reconcile 里处理过
+    let stale = { let inner = account.inner.lock().unwrap(); inner.offline || inner.token.is_none() };
+    if stale {
+        enforce_access(app).await;
+    }
     emit(app);
     Ok(account.status())
 }
@@ -699,7 +1108,9 @@ pub fn account_status(app: AppHandle) -> AccountStatus {
 
 #[tauri::command]
 pub async fn account_config(app: AppHandle) -> Result<ServerConfig, String> {
-    Ok(client(&app)?.config().await?)
+    let config = client(&app)?.config().await?;
+    adopt_endpoints(&app, config.endpoints.as_deref(), &config.operator_id);
+    Ok(config)
 }
 
 #[tauri::command]
@@ -783,7 +1194,13 @@ pub async fn account_logout(app: AppHandle) -> Result<AccountStatus, String> {
     }
     {
         let mut inner = account.inner.lock().unwrap();
-        inner.cache = AccountCache::default();
+        // 地址列表不是个人数据，退出后保留，换个账号登录照样用
+        inner.cache = AccountCache {
+            endpoints: inner.cache.endpoints.take(),
+            endpoints_version: inner.cache.endpoints_version,
+            active_endpoint: std::mem::take(&mut inner.cache.active_endpoint),
+            ..AccountCache::default()
+        };
         inner.resources = None;
         inner.offline = false;
         inner.last_error = None;
@@ -877,6 +1294,9 @@ mod tests {
     fn status_never_contains_the_token() {
         let account = AccountState {
             base: "https://sub.example.com".into(),
+            built_in: vec!["https://sub.example.com".into()],
+            active: Arc::new(Mutex::new("https://sub.example.com".into())),
+            via_proxy: Arc::new(AtomicBool::new(false)),
             key: "k".into(),
             inner: Mutex::new(Inner { token: Some("nbc_secret".into()), ..Default::default() }),
             sync_lock: tokio::sync::Mutex::new(()),
@@ -914,6 +1334,68 @@ mod tests {
             "https://sub.example.com/panel/api/v1/subscription.php?i=abc&i=other",
             "https://user@sub.example.com/panel/api/v1/subscription.php?i=abc",
         ] { assert!(!resource_endpoint(base, invalid, "subscription", "abc"), "{invalid}"); }
+    }
+
+    #[test]
+    fn lease_verdict_needs_a_key_and_a_valid_lease_for_this_device() {
+        use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let sign = |until: i64, allow: bool| {
+            let body = b64.encode(json!({ "v": 1, "op": "o", "mid": "m1", "dev": "dev1", "ins": "i", "st": if allow { "active" } else { "expired" }, "allow": allow, "exp": null, "iat": 1000, "until": until }).to_string());
+            let signed = format!("v1.{body}");
+            format!("{signed}.{}", b64.encode(pair.sign(signed.as_bytes()).as_ref()))
+        };
+        let me = |lease: Option<String>| Me { member: MemberView { id: "m1".into(), ..Default::default() }, lease, ..Default::default() };
+
+        // 没有公钥：旧规则，不按凭证拦
+        let mut inner = Inner { cache: AccountCache { me: Some(me(Some(sign(5000, true)))), ..Default::default() }, ..Default::default() };
+        assert!(lease_verdict(&inner, "dev1", 2000).is_none());
+
+        inner.lease_key = Some(pair.public_key().as_ref().to_vec());
+        assert_eq!(lease_verdict(&inner, "dev1", 2000), Some(Ok(5000)));
+        // 离线太久：凭证里的截止时间已过
+        assert!(lease_verdict(&inner, "dev1", 5000).unwrap().unwrap_err().contains("联网"));
+        // 别的设备、被改过的凭证、后台没给凭证、后台说已到期
+        assert!(lease_verdict(&inner, "dev2", 2000).unwrap().is_err());
+        inner.cache.me = Some(me(Some(sign(5000, true).replace("v1.", "v1.x"))));
+        assert!(lease_verdict(&inner, "dev1", 2000).unwrap().unwrap_err().contains("无效"));
+        inner.cache.me = Some(me(None));
+        assert!(lease_verdict(&inner, "dev1", 2000).unwrap().is_err());
+        inner.cache.me = Some(me(Some(sign(1000, false))));
+        assert!(lease_verdict(&inner, "dev1", 2000).unwrap().unwrap_err().contains("到期"));
+        // 时间被往回调到上次见过的时间之前
+        inner.cache.me = Some(me(Some(sign(9000, true))));
+        inner.cache.max_seen = 8000;
+        assert!(lease_verdict(&inner, "dev1", 2000).unwrap().unwrap_err().contains("时间"));
+    }
+
+    #[test]
+    fn status_exposes_how_long_a_lease_lasts_but_never_the_token() {
+        use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[3; 32]).unwrap();
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let body = b64.encode(json!({ "v": 1, "mid": "m", "dev": "d", "st": "active", "allow": true, "iat": 1, "until": 777 }).to_string());
+        let signed = format!("v1.{body}");
+        let lease = format!("{signed}.{}", b64.encode(pair.sign(signed.as_bytes()).as_ref()));
+        let account = AccountState {
+            base: "https://x".into(),
+            built_in: vec!["https://x".into()],
+            active: Arc::new(Mutex::new("https://x".into())),
+            via_proxy: Arc::new(AtomicBool::new(false)),
+            key: "k".into(),
+            inner: Mutex::new(Inner {
+                token: Some("nbc_secret".into()),
+                lease_key: Some(pair.public_key().as_ref().to_vec()),
+                cache: AccountCache { me: Some(Me { lease: Some(lease), ..Default::default() }), ..Default::default() },
+                ..Default::default()
+            }),
+            sync_lock: tokio::sync::Mutex::new(()),
+            last_focus_refresh: Mutex::new(Instant::now()),
+        };
+        let status = account.status();
+        assert_eq!(status.usable_until, Some(777));
+        assert!(!serde_json::to_string(&status).unwrap().contains("nbc_secret"));
     }
 
     #[test]

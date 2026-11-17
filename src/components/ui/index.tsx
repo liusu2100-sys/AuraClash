@@ -213,12 +213,16 @@ export function Tooltip({ content, children, side = 'top' }: { content: ReactNod
 }
 
 // ===== Dialog / Sheet =====
-export function Dialog({ open, onOpenChange, title, desc, children, footer, wide }: { open: boolean; onOpenChange: (v: boolean) => void; title: ReactNode; desc?: ReactNode; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+/** locked：不显示关闭按钮，按 Esc、点遮罩都关不掉（例如必须完成的更新） */
+export function Dialog({ open, onOpenChange, title, desc, children, footer, wide, locked }: { open: boolean; onOpenChange: (v: boolean) => void; title: ReactNode; desc?: ReactNode; children: ReactNode; footer?: ReactNode; wide?: boolean; locked?: boolean }) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px] data-[state=open]:animate-in" />
         <DialogPrimitive.Content
+          onEscapeKeyDown={locked ? (e) => e.preventDefault() : undefined}
+          onPointerDownOutside={locked ? (e) => e.preventDefault() : undefined}
+          onInteractOutside={locked ? (e) => e.preventDefault() : undefined}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[86vh] w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-2xl border border-line bg-elevated shadow-pop focus:outline-none',
             wide ? 'max-w-4xl' : 'max-w-lg',
@@ -229,9 +233,11 @@ export function Dialog({ open, onOpenChange, title, desc, children, footer, wide
               <DialogPrimitive.Title className="text-[15px] font-semibold">{title}</DialogPrimitive.Title>
               {desc ? <DialogPrimitive.Description className="mt-0.5 text-xs text-muted">{desc}</DialogPrimitive.Description> : <DialogPrimitive.Description className="sr-only">{String(title)}</DialogPrimitive.Description>}
             </div>
-            <DialogPrimitive.Close className="rounded-md p-1 text-muted hover:bg-surface-2 hover:text-fg" aria-label="关闭">
-              <X className="size-4" />
-            </DialogPrimitive.Close>
+            {!locked && (
+              <DialogPrimitive.Close className="rounded-md p-1 text-muted hover:bg-surface-2 hover:text-fg" aria-label="关闭">
+                <X className="size-4" />
+              </DialogPrimitive.Close>
+            )}
           </div>
           <div className="min-h-0 flex-1 overflow-auto px-5 py-4">{children}</div>
           {footer && <div className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}

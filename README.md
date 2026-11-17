@@ -73,7 +73,7 @@ npm run core:build
 npm run tauri build
 ```
 
-构建时设置 `AURA_API_BASE=https://你的面板地址`，应用就需要登录账号才能使用，规范见 [docs/ACCOUNT_API.md](docs/ACCOUNT_API.md)。不设置时和基础版一样，不需要登录。
+构建时设置 `AURA_API_BASE=https://你的面板地址`，应用就需要登录账号才能使用，规范见 [docs/ACCOUNT_API.md](docs/ACCOUNT_API.md)。`AURA_API_BASE` 可以写多个地址（逗号分开），配合后台“域名”页下发的签名地址列表，域名被封时自动换用，见 [docs/ACCOUNT_API.md](docs/ACCOUNT_API.md)。运营版的在线更新也走账号服务，需要同时设置 `AURA_UPDATER_PUBKEY` 和对应的 `TAURI_SIGNING_PRIVATE_KEY`（运营方自己的更新签名密钥），发布流程见 [docs/ACCOUNT_API.md](docs/ACCOUNT_API.md) 的“客户端更新”。运营版同时设置 `AURA_LEASE_PUBLIC_KEY`（后台 `php bin/secrets.php lease-public-key` 输出的公钥），到期或离线太久时客户端会自行停用托管订阅。不设置时和基础版一样，不需要登录。
 
 分支规则见 [docs/BRANCHES.md](docs/BRANCHES.md)：通用改动都在 `main`，`dev` 只做后台对接。
 

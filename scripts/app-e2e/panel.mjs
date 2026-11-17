@@ -505,13 +505,17 @@ await t('统计默认基础且不弹窗，仍能从卡片手动改为 full', asy
   await inv('activate_profile', { id: P1.id });
   await inv('delete_profile', { id: p.id });
 });
-await t('公告：真实显示在概览页并可关闭', async () => {
+await t('公告：真实显示在铃铛的公告中心，可标为已读', async () => {
   hub.panel.body = { ok: true, notices: [{ id: 'ui1', title: '界面公告标题', body: '正文', level: 'warn' }] };
   await inv('report_panel', { id: PP.id });
   await go('dashboard');
-  await until(async () => (await bodyText()).includes('界面公告标题'), 4000, '未显示公告');
-  await js(`document.querySelector('[data-testid=panel-notices] button[aria-label="关闭公告"]').click()`);
-  await until(async () => !(await bodyText()).includes('界面公告标题'), 4000, '关闭无效');
+  await until(async () => /未读/.test(await js(`return document.querySelector('[data-testid=notice-bell]').getAttribute('aria-label')`)), 4000, '铃铛没有未读');
+  await js(`document.querySelector('[data-testid=notice-bell]').click()`);
+  await until(async () => (await bodyText()).includes('界面公告标题'), 4000, '公告中心没有显示公告');
+  await js(`[...document.querySelectorAll('[data-testid=notice-center] button')].find((b) => b.textContent.includes('全部标为已读')).click()`);
+  await until(async () => (await bodyText()).includes('没有未读'), 4000, '标为已读无效');
+  await until(async () => !/未读/.test(await js(`return document.querySelector('[data-testid=notice-bell]').getAttribute('aria-label')`)), 4000, '铃铛未读数没有清掉');
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   hub.panel.body = { ok: true };
 });
 await t('流量统计页：显示真实数据与排行', async () => {

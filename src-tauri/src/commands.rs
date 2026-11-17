@@ -518,10 +518,12 @@ async fn update_profile_from(app: &AppHandle, id: &str, replacement: Option<&str
     } else if p.kind == "remote" {
         let mut opts = profiles::FetchOptions::for_profile(&p, &state.settings().sub_user_agent);
         opts.device_id = Some(panel::device_id(&state, &p.url));
+        // 托管订阅走现在能连上的账号服务地址：原来的域名被封了也照样能更新
+        let fetch_url = if p.managed { crate::account::route(app, &p.url) } else { p.url.clone() };
         if p.managed {
-            crate::account::configure_fetch(app, &p.url, &mut opts)?;
+            crate::account::configure_fetch(app, &fetch_url, &mut opts)?;
         }
-        match profiles::fetch_opts(&p.url, proxy_port(&state), &opts).await {
+        match profiles::fetch_opts(&fetch_url, proxy_port(&state), &opts).await {
             Ok(f) => {
                 if let Some(etag) = f.etag {
                     p.etag = etag;

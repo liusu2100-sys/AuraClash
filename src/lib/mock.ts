@@ -233,8 +233,11 @@ export function createMockBackend(): Backend {
         member: { id: 'm1', username: name, email: `${name.replace(/@.*/, '')}@example.com`, emailVerified: true },
         subscription: { status: 'active', url: 'https://sub.example.com/s.php?t=mock', expiresAt: now() + 86400 * 30, plan: { id: 'p1', name: '标准版' } },
         entitlements: { ads: false },
-        links: { member: 'https://sub.example.com/member.php', shop: 'https://sub.example.com/shop.php' },
-        notices: [{ id: 'acc-1', title: '订阅即将到期', body: '续费后更新订阅即可。', level: 'warn', url: 'https://sub.example.com/shop.php', createdAt: now() }],
+        links: { member: 'https://sub.example.com/member.php', shop: 'https://sub.example.com/shop.php', notices: 'https://sub.example.com/notices.php' },
+        notices: [
+          { id: 'exp-20261120', title: '订阅即将到期', body: '订阅还剩 3 天（2026-11-20），请及时续费以免中断。', level: 'warn', url: 'https://sub.example.com/shop.php', createdAt: now() },
+          { id: 'ann_mock-r1', title: '新增美国原生 IP 线路', body: '适合 Claude、ChatGPT，在代理页选择“美国原生”即可。', level: 'info', url: 'https://sub.example.com/notices.php', createdAt: now() - 7200 },
+        ],
       },
     };
     emit('account-changed', account);
@@ -337,7 +340,10 @@ export function createMockBackend(): Backend {
       ...P, id: 'p2', name: '备用按量 BGP', kind: 'remote', url: 'https://backup.example.net/s.php?t=abc', updatedAt: now() - 86400 * 2, nodeCount: 24, groupCount: 9, ruleCount: 512, userinfo: { upload: 2e9, download: 18e9, total: 200e9, expire: 0 }, lastError: null,
       panel: {
         reportUrl: 'https://backup.example.net/aura_report.php?t=abc', host: 'backup.example.net', interval: 300, consent: 'basic', consentedAt: now(), cursor: 0, lastReportAt: 0, nextAt: 0, lastError: null, paused: false, dismissed: [],
-        notices: [{ id: 'n1', title: '十一月线路维护', body: '11 月 2 日凌晨 2:00–4:00 日本线路升级，期间自动切换到备用节点。', level: 'info', url: '', createdAt: now() - 3600 }],
+        notices: [
+          { id: 'n1', title: '十一月线路维护', body: '11 月 2 日凌晨 2:00–4:00 日本线路升级，期间自动切换到备用节点。', level: 'info', url: '', createdAt: now() - 3600 },
+          { id: 'n2', title: '本周六凌晨香港节点维护', body: '维护时间 02:00–04:00，期间请切换到日本节点。\n维护结束后无需操作，节点会自动恢复。', level: 'warn', url: 'https://backup.example.net/notices', createdAt: now() - 1800, popup: true },
+        ],
       },
     },
     { ...P, id: 'p3', name: '本地测试配置', kind: 'local', url: '', updatedAt: now() - 86400 * 9, nodeCount: 3, groupCount: 2, ruleCount: 6 },
@@ -742,6 +748,24 @@ export function createMockBackend(): Backend {
       account = { enabled: account.enabled, loggedIn: false, me: null, dismissed: [], offline: false };
       emit('account-changed', account);
       return account;
+    },
+    // 预览更新提醒：地址加 ?mock&update=normal|important|forced
+    checkAppUpdate: async () => {
+      const level = new URLSearchParams(location.search).get('update');
+      if (level !== 'normal' && level !== 'important' && level !== 'forced') return null;
+      return {
+        version: '0.3.0',
+        currentVersion: '0.2.0',
+        notes: '· 域名被封时自动切换到备用地址\n· 到期提醒和公告显示优化\n· 修复若干问题',
+        date: new Date().toISOString(),
+        importance: level,
+        minimumVersion: level === 'normal' ? null : '0.3.0',
+        enforceAt: level === 'normal' ? null : now() + (level === 'forced' ? -60 : 3 * 86400),
+        downloadPage: 'https://sub.example.com/download.php',
+      };
+    },
+    installAppUpdate: async () => {
+      throw new Error('浏览器预览不支持在线更新');
     },
     accountDismissNotice: async (id) => {
       account = { ...account, dismissed: [...account.dismissed, id] };

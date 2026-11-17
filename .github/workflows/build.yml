@@ -176,6 +176,13 @@ jobs:
           # 更新包签名：在仓库 Secrets 中配置 ~/.tauri/auraclash.key 的内容
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          # 运营版：在仓库 Variables 中配置。都不配置时构建的是不需要登录的通用版
+          # AURA_API_BASE：账号服务地址，多个用逗号分开，第一个以后不要改（本机身份按它算）
+          AURA_API_BASE: ${{ vars.AURA_API_BASE }}
+          # 有效期凭证和地址列表的验签公钥：netboard 上运行 php bin/secrets.php lease-public-key
+          AURA_LEASE_PUBLIC_KEY: ${{ vars.AURA_LEASE_PUBLIC_KEY }}
+          # 更新包验签公钥：和上面 TAURI_SIGNING_PRIVATE_KEY 配对的 .pub 文件内容。设置后检查更新走 netboard
+          AURA_UPDATER_PUBKEY: ${{ vars.AURA_UPDATER_PUBKEY }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: AuraClash ${{ github.ref_name }}

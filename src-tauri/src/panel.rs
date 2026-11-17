@@ -37,6 +37,8 @@ pub struct PanelNotice {
     pub level: String,
     pub url: String,
     pub created_at: i64,
+    /// 后台要求弹窗提醒（只弹一次）。旧后台没有这个字段
+    pub popup: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -357,12 +359,13 @@ pub async fn report(app: &AppHandle, id: &str) -> Result<Profile, String> {
     let (latest, outcome) = with_consent_guard(changes, async {
         let exported = export_hours(&state, id, link.report_from(now)).await?;
         let latest = exported.last().and_then(|h| h["h"].as_i64()).unwrap_or(link.cursor);
-        let scoped = if p.managed { crate::account::report_credentials(app, &link.report_url)? } else { None };
-        if p.managed && scoped.is_none() && link.report_url.contains("/api/v1/usage.php") { return Err("上报地址不属于当前安装".into()) }
+        let report_url = if p.managed { crate::account::route(app, &link.report_url) } else { link.report_url.clone() };
+        let scoped = if p.managed { crate::account::report_credentials(app, &report_url)? } else { None };
+        if p.managed && scoped.is_none() && report_url.contains("/api/v1/usage.php") { return Err("上报地址不属于当前安装".into()) }
         let device = scoped.as_ref().map(|s| s.2.clone()).unwrap_or_else(|| device_id(&state, &p.url));
         let mut body = build_payload(&device, &link.consent, build_hours(&exported, &link.consent));
         if let Some((_, sequence, _)) = &scoped { body["sequence"] = json!(sequence); }
-        let outcome = post(&link.report_url, &body, &device, Some(state.settings().mixed_port), scoped.as_ref().map(|s| s.0.as_str())).await;
+        let outcome = post(&report_url, &body, &device, Some(state.settings().mixed_port), scoped.as_ref().map(|s| s.0.as_str())).await;
         Ok((latest, outcome))
     }).await?;
     let result = match &outcome {
@@ -582,5 +585,15 @@ mod tests {
         let n = parse_notices(&v);
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].url, "");
+    }
+
+    #[test]
+    fn popup_flag_is_kept_and_defaults_to_off_for_old_backends() {
+        let v = json!({"notices": [
+            {"id": "a", "title": "维护", "popup": true},
+            {"id": "b", "title": "旧后台没有这个字段"}
+        ]});
+        let n = parse_notices(&v);
+        assert_eq!((n[0].popup, n[1].popup), (true, false));
     }
 }

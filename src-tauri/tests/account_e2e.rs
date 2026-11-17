@@ -2,7 +2,7 @@
 //! 需要本机有 php，并通过 NETBOARD_DIR 指定包含 /api/v1 的 netboard 目录，否则跳过。
 
 use auraclash_lib::account::{AccountClient, AccountError};
-use auraclash_lib::{panel, profiles};
+use auraclash_lib::{lease, panel, profiles};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -84,6 +84,8 @@ async fn register_login_and_fetch_subscription() {
             .env("CLIENT_API_ENABLED", "1")
             .env("CLIENT_DEVICE_ACTIVATION_ENABLED", "1")
             .env("CLIENT_USAGE_REPORT_ENABLED", "1")
+            // 有了主密钥，后台才签发有效期凭证
+            .env("NETBOARD_SECRET_KEY", "4".repeat(64))
             .env("NETBOARD_LOG_DIR", home.join("nb-logs"));
     };
     for args in [vec!["bin/migrate.php"], vec!["bin/update.php", "--no-alerts"]] {
@@ -112,6 +114,7 @@ async fn register_login_and_fetch_subscription() {
     assert_eq!(first.me.member.username, "alice_e2e");
     assert_eq!(first.me.subscription.status, "none");
     assert_eq!(first.me.subscription.url, None);
+    assert!(first.me.links.notices.ends_with("/notices.php"), "后台应当给出网页公告页地址");
     assert!(first.me.entitlements.ads);
 
     // 重复注册
@@ -167,6 +170,95 @@ async fn register_login_and_fetch_subscription() {
     let wrong = profiles::FetchOptions { auth_token: Some(report.clone()), ..opts.clone() };
     assert!(profiles::fetch_opts(&sub_url, None, &wrong).await.is_err());
     assert_eq!(client.devices(&second.token).await.unwrap()["devices"].as_array().unwrap().len(), 1);
+
+    // 有效期凭证：用后台公布的公钥验签，发给的是本账号、本设备，现在可用，离线最多 72 小时
+    let key = lease::decode_key(config.lease_public_key.as_deref().expect("配置了主密钥的后台应当公布验签公钥")).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let claims = lease::verify(activated.lease.as_deref().expect("激活后 /me 应当带有效期凭证"), &key).expect("凭证应当验签通过");
+    assert_eq!((claims.mid.as_str(), claims.dev.as_str()), (activated.member.id.as_str(), device.as_str()));
+    assert!(lease::evaluate(&claims, &activated.member.id, &device, now, 0).is_ok());
+    assert!(claims.until <= claims.iat + 72 * 3600);
+    // 换一台设备拿着这份凭证没用；离线超过截止时间也不行
+    assert!(lease::evaluate(&claims, &activated.member.id, "another-device", now, 0).is_err());
+    assert!(lease::evaluate(&claims, &activated.member.id, &device, claims.until, 0).is_err());
+
+    // 换域名：后台设置主域名和备用域名（localhost 和 127.0.0.1 指向同一个后台）
+    let alt = format!("http://localhost:{port}");
+    let mut c = Command::new("php");
+    php_env(&mut c);
+    let script = format!("require 'src/bootstrap.php'; Netboard\\Support\\DomainSettings::save($store, $config, '{base}', ['{alt}']);");
+    let out = c.args(["-r", &script]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // 第一个地址连不上：自动换到下一个，并记下能用的地址
+    let dead = format!("http://127.0.0.1:{}", free_port());
+    let active = std::sync::Arc::new(std::sync::Mutex::new(dead.clone()));
+    let failover = AccountClient::with_bases(vec![dead.clone(), alt.clone()], None, &device, Some(active.clone()));
+    let config = failover.config().await.expect("第一个地址不通时应当换用下一个");
+    assert_eq!(*active.lock().unwrap(), alt);
+    // 地址列表签过名，主域名在前，和后台设置一致
+    let list = lease::verify_endpoints(config.endpoints.as_deref().expect("后台应当下发地址列表"), &key).expect("地址列表应当验签通过");
+    assert_eq!(list.endpoints, vec![base.clone(), alt.clone()]);
+    assert_eq!(list.op, config.operator_id);
+    assert!(list.ver >= 1);
+    // 从哪个域名连进来，订阅链接就用哪个域名
+    let via_alt = failover.me(&second.token).await.unwrap();
+    assert!(via_alt.subscription.url.as_deref().unwrap().starts_with(&format!("{alt}/api/v1/subscription.php?i=")));
+    assert!(lease::verify_endpoints(via_alt.endpoints.as_deref().unwrap(), &key).is_some());
+
+    // 客户端更新：没有版本时 204；后台发布后返回 Tauri 更新插件认得的格式，镜像在前
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let update_url = |current: &str, mirror: u32| format!("{alt}/api/v1/client/update.php?target=darwin&arch=aarch64&bundle=app&current_version={current}&mirror={mirror}");
+    assert_eq!(http.get(update_url("0.2.0", 0)).send().await.unwrap().status().as_u16(), 204);
+    let mut c = Command::new("php");
+    php_env(&mut c);
+    let manifest = r#"{"version":"0.9.0","notes":"修复","platforms":{"darwin-aarch64":{"signature":"c2lnbmF0dXJl","url":"https://github.com/o/r/releases/download/v0.9.0/AuraClash.app.tar.gz"}}}"#;
+    let script = format!(
+        "require 'src/bootstrap.php'; $r = new Netboard\\Client\\ReleaseManager($store); $x = $r->importManifest('{manifest}', 'e2e'); \
+         $r->update($x['id'], ['mirrors' => ['https://cdn.example.com/aura/0.9.0/']]); $r->publish($x['id'], true); $r->saveSettings('0.9.0', time() - 60);"
+    );
+    let out = c.args(["-r", &script]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let found: serde_json::Value = http.get(update_url("0.2.0", 0)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(found["version"], "0.9.0");
+    assert_eq!(found["url"], "https://cdn.example.com/aura/0.9.0/AuraClash.app.tar.gz");
+    assert_eq!(found["signature"], "c2lnbmF0dXJl");
+    assert_eq!((found["mirrors"].as_u64(), found["minimumVersion"].as_str()), (Some(2), Some("0.9.0")), "低于最低版本：带上最低版本和强制时间");
+    assert!(found["enforceAt"].as_i64().is_some());
+    assert!(found["downloadPage"].as_str().unwrap().starts_with(&alt));
+    let second_mirror: serde_json::Value = http.get(update_url("0.2.0", 1)).send().await.unwrap().json().await.unwrap();
+    assert!(second_mirror["url"].as_str().unwrap().starts_with("https://github.com/"), "最后才用原地址");
+    assert_eq!(http.get(update_url("0.2.0", 2)).send().await.unwrap().status().as_u16(), 204, "地址用完");
+    assert_eq!(http.get(update_url("0.9.0", 0)).send().await.unwrap().status().as_u16(), 204, "已是最新");
+    assert_eq!(http.get(format!("{alt}/api/v1/client/update.php?target=evil&arch=x&current_version=1")).send().await.unwrap().status().as_u16(), 400);
+
+    // 最低版本写进了签名的凭证：屏蔽更新接口也绕不过强制更新
+    let outdated = failover.me(&second.token).await.unwrap();
+    let claims = lease::verify(outdated.lease.as_deref().unwrap(), &key).unwrap();
+    assert_eq!(claims.minv.as_deref(), Some("0.9.0"));
+    assert!(lease::version_block(&claims, "0.2.0", now).unwrap().contains("0.9.0"));
+    assert!(lease::version_block(&claims, "0.9.0", now).is_none());
+    assert!(lease::version_block(&claims, "0.2.0", claims.minat.unwrap() - 1).is_none(), "强制时间之前只提醒");
+
+    // 后台把订阅改成已到期：新凭证不再允许使用，私有拉取被拒绝
+    let mut c = Command::new("php");
+    php_env(&mut c);
+    let out = c
+        .args([
+            "-r",
+            "require 'src/bootstrap.php'; $users = new Netboard\\Subscription\\UserManager($store); \
+             $u = $users->findByMemberId((new Netboard\\Commerce\\MemberManager($store))->findByUsername('alice_e2e')['id']); \
+             $store->pdo()->prepare('UPDATE users SET limits_json = json_set(limits_json, \\'$.expires_at\\', :at) WHERE id = :id')->execute(['at' => date(DATE_ATOM, time() - 60), 'id' => $u['id']]);",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let expired = client.me(&second.token).await.unwrap();
+    assert_eq!(expired.subscription.status, "expired");
+    assert!(expired.subscription.url.is_none());
+    let claims = lease::verify(expired.lease.as_deref().unwrap(), &key).unwrap();
+    assert!(!claims.allow);
+    assert!(lease::evaluate(&claims, &expired.member.id, &device, now, 0).unwrap_err().contains("到期"));
+    assert!(profiles::fetch_opts(&sub_url, None, &opts).await.is_err(), "到期后私有拉取应当被拒绝");
 
     // 退出：令牌立即失效，再退一次也只是收到失效错误
     client.logout(&second.token).await.unwrap();

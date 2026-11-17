@@ -1,11 +1,18 @@
 //! AuraClash 桌面端后端入口。
 
 pub mod account;
+#[cfg(desktop)]
+pub mod app_update;
+#[cfg(not(desktop))]
+#[path = "app_update_mobile.rs"]
+pub mod app_update;
 pub mod aurasub;
 pub mod commands;
 pub mod connection;
 pub mod protection;
 pub mod guard;
+pub mod endpoints;
+pub mod lease;
 pub mod proxy_lease;
 pub mod config;
 #[cfg(desktop)]
@@ -111,6 +118,7 @@ pub fn run() {
             }
             #[cfg(desktop)]
             app.manage(hotkeys::Bindings::default());
+            app.manage(app_update::UpdateState::default());
             #[cfg(desktop)]
             tray::create(app.handle())?;
             #[cfg(desktop)]
@@ -186,6 +194,8 @@ pub fn run() {
             protection::strict::disable_strict_protection,
             connection::connect_proxy,
             connection::disconnect_proxy,
+            app_update::check_app_update,
+            app_update::install_app_update,
             account::account_status,
             account::account_config,
             account::account_login,

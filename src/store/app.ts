@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { getBackend, type Backend, type Unsubscribe } from '../lib/backend';
 import { withSpeeds } from '../lib/analytics';
+import { scheduleUpdateChecks } from './update';
 import type {
   AccountStatus,
   Connection,
@@ -218,15 +219,8 @@ export const useApp = create<AppStore>((set, get) => ({
       startStreams(b);
       // 内核未启动时也要从订阅配置读出节点，否则概览会一直显示「暂无出口」
       void get().refreshProxies();
-      // 启动 8 秒后静默检查更新
-      if (b.kind === 'tauri' && settings.autoCheckUpdate) {
-        setTimeout(() => {
-          void import('@tauri-apps/plugin-updater')
-            .then(({ check }) => check())
-            .then((u) => u && get().toast('info', `发现新版本 ${u.version}，可在「设置 → 关于」中更新`))
-            .catch(() => undefined);
-        }, 8000);
-      }
+      // 启动 8 秒后检查更新，之后每 6 小时一次。是否提醒普通更新由「自动提醒」决定，重要和强制更新总会提醒
+      if (b.kind === 'tauri' || location.search.includes('update=')) scheduleUpdateChecks(b);
       // 内核可能仍在启动，轮询状态直至就绪
       const poll = async () => {
         const st = await b.coreStatus();

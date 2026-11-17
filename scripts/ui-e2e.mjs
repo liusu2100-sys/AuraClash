@@ -39,18 +39,28 @@ const toast = async (t) => text(t).first().waitFor({ timeout: 4000 });
 await page.goto(base);
 await page.waitForTimeout(2000);
 
-// —— 面板协议：启动时对未决定的订阅弹出一次授权说明 ——
-await step('面板：启动时弹出上报授权说明，可稍后决定', async () => {
-  await text('订阅服务商请求使用统计').waitFor({ timeout: 4000 });
-  await text('始终不会发送').waitFor();
-  await btn('稍后决定').click();
-  await text('订阅服务商请求使用统计').waitFor({ state: 'hidden', timeout: 3000 });
+// 公告弹窗放在最前：后面的步骤失败时会按 Esc，会把刚弹出的公告当成已读关掉
+await step('公告：要求弹窗的公告弹一次，点“知道了”后不再弹', async () => {
+  const popup = page.getByTestId('notice-popup');
+  await popup.waitFor({ timeout: 8000 });
+  await text('本周六凌晨香港节点维护').waitFor();
+  await page.getByTestId('notice-popup-ack').click();
+  await popup.waitFor({ state: 'detached', timeout: 3000 });
+  await page.waitForTimeout(3500);
+  if (await popup.count()) throw new Error('已读的公告又弹出来了');
 });
-await step('面板：概览页显示服务商公告并可关闭', async () => {
-  const notices = page.getByTestId('panel-notices');
-  await notices.getByText('十一月线路维护').waitFor({ timeout: 3000 });
-  await notices.getByRole('button', { name: '关闭公告' }).click();
-  await notices.waitFor({ state: 'detached', timeout: 3000 });
+// 启动时不再弹上报授权说明：授权改在「流量统计」页和订阅卡片里做，见后面的「授权上报」「改为拒绝上报」
+await step('公告：铃铛显示未读数，公告中心能看到服务商公告并全部标为已读', async () => {
+  const bell = page.getByTestId('notice-bell');
+  if (!/未读/.test((await bell.getAttribute('aria-label')) ?? '')) throw new Error('铃铛没有未读数');
+  await bell.click();
+  const center = page.getByTestId('notice-center');
+  await center.getByText('十一月线路维护').waitFor({ timeout: 3000 });
+  await center.getByText('本周六凌晨香港节点维护').waitFor();
+  await center.getByRole('button', { name: '全部标为已读' }).click();
+  await center.getByText('没有未读').waitFor({ timeout: 3000 });
+  await page.keyboard.press('Escape');
+  await center.waitFor({ state: 'detached', timeout: 3000 });
 });
 
 // —— 概览 ——
@@ -60,11 +70,17 @@ await step('概览：出口卡片显示出口 IP', async () => {
 await step('国旗：图标来自本地数据', async () => {
   await page.waitForFunction(() => document.querySelector('svg[viewBox="0 0 512 512"]'), null, { timeout: 4000 });
 });
-await step('侧栏：系统代理与 TUN 开关', async () => {
-  await page.getByRole('switch', { name: 'TUN' }).first().click();
-  await page.waitForTimeout(300);
-  if ((await page.getByRole('switch', { name: 'TUN' }).first().getAttribute('data-state')) !== 'checked') throw new Error('TUN 未开启');
-  await page.getByRole('switch', { name: 'TUN' }).first().click();
+await step('概览：切换网络接管方式（系统代理 / 虚拟网卡）', async () => {
+  const group = page.getByRole('radiogroup', { name: '网络接管方式' }).first();
+  const tun = group.getByRole('radio', { name: '虚拟网卡' });
+  const system = group.getByRole('radio', { name: '系统代理' });
+  // 单选框本身是隐藏的，点它的标签
+  await tun.check({ force: true });
+  await page.waitForTimeout(400);
+  if (!(await tun.isChecked())) throw new Error('没有切到虚拟网卡');
+  await system.check({ force: true });
+  await page.waitForTimeout(400);
+  if (!(await system.isChecked())) throw new Error('没有切回系统代理');
 });
 await step('顶栏：切换全局/规则模式', async () => {
   await page.getByRole('radio', { name: '全局' }).first().click();
@@ -292,8 +308,10 @@ await step('流量统计：切换时间范围与订阅筛选', async () => {
 });
 await step('流量统计：授权上报（基础统计）', async () => {
   await page.getByRole('button', { name: '更改授权' }).click();
+  await text('用量统计设置').waitFor({ timeout: 3000 });
+  await text('始终不会发送').waitFor();
   await text('允许基础统计').first().click();
-  await btn('确定').click();
+  await btn('保存').click();
   await toast('已授权上报');
   await page.getByText('基础统计', { exact: true }).first().waitFor();
 });
@@ -307,7 +325,7 @@ await step('订阅卡片：显示上报状态并可立即上报', async () => {
 await step('订阅卡片：改为拒绝上报', async () => {
   await page.getByTestId('panel-status').getByRole('button', { name: '更改' }).click();
   await text('不允许').first().click();
-  await btn('确定').click();
+  await btn('保存').click();
   await toast('已拒绝上报');
   await page.getByTestId('panel-status').getByText('已拒绝').waitFor();
 });

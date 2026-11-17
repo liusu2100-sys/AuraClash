@@ -12,7 +12,8 @@ import { aggregateByProcess } from '../lib/analytics';
 import { dialerChain, mainGroup, orderedGroups, PROTOCOL_LABEL, proxyRouteKey, resolveChain, useProxyFocus } from '../lib/proxies';
 import { useExitIp } from '../lib/useExitIp';
 import type { ProxyMode } from '../lib/types';
-import { PanelNotices } from '../components/panel';
+import { ExpiryBanner } from '../components/Notices';
+import { UpdateBanner } from '../components/AppUpdate';
 import { ProtectionSummary } from '../components/ProtectionSummary';
 
 function ExitCard() {
@@ -415,7 +416,8 @@ function GroupQuickList() {
 export function Dashboard() {
   return (
     <div className="grid grid-cols-12 gap-4">
-      <PanelNotices className="col-span-12" />
+      <UpdateBanner className="col-span-12" />
+      <ExpiryBanner className="col-span-12" />
       <ProxyConnectionPanel />
       <ProtectionSummary />
       <ExitCard />

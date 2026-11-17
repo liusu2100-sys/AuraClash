@@ -1,6 +1,8 @@
 // 应用外壳：桌面侧栏 + 顶栏；窄屏/Android 切换为底部导航
 
 import { useEffect, useMemo, type ReactNode } from 'react';
+import { UpdateDialog, useUpdateBadge } from '../AppUpdate';
+import { NoticeBell, NoticePopup } from '../Notices';
 import {
   BarChart3,
   Cable,
@@ -131,6 +133,7 @@ function Sidebar() {
   const connCount = useApp((s) => s.conns.length);
   const platform = useApp((s) => s.info?.platform);
   const groups = useMemo(() => [NAV.filter((n) => n.group === 'main'), NAV.filter((n) => n.group === 'tools')], []);
+  const updateBadge = useUpdateBadge();
   return (
     <aside className="glass relative z-10 flex w-[212px] shrink-0 flex-col border-r border-line max-md:hidden">
       <div data-tauri-drag-region className={cn('flex h-[52px] items-center gap-2.5 px-4', platform === 'macos' && 'pl-[84px]')}>
@@ -157,6 +160,7 @@ function Sidebar() {
                   <n.icon className="size-4 shrink-0" strokeWidth={active ? 2.2 : 1.8} />
                   <span className="flex-1 text-left">{n.label}</span>
                   {n.id === 'connections' && connCount > 0 && <span className="num font-mono text-[11px] text-subtle">{connCount}</span>}
+                  {n.id === 'settings' && updateBadge && <span className="size-1.5 rounded-full bg-warn" aria-label="有新版本" />}
                 </button>
               );
             })}
@@ -213,6 +217,7 @@ function TopBar() {
       <div className="ml-auto flex shrink-0 items-center gap-2 max-md:ml-0 md:gap-3">
         <ConnectionIndicator />
         <SpeedReadout />
+        <NoticeBell />
         {settings && <Segmented size="sm" className="max-sm:hidden" value={settings.mode} onChange={(m) => void setMode(m)} options={MODES} />}
       </div>
     </header>
@@ -223,12 +228,14 @@ function BottomDock() {
   const page = useApp((s) => s.page);
   const go = useApp((s) => s.go);
   const items = NAV.filter((n) => ['dashboard', 'proxies', 'profiles', 'connections', 'settings'].includes(n.id));
+  const updateBadge = useUpdateBadge();
   return (
     <nav className="glass fixed inset-x-3 bottom-3 z-30 flex h-[60px] items-center justify-around rounded-2xl border border-line shadow-pop md:hidden" style={{ marginBottom: 'env(safe-area-inset-bottom)' }}>
       {items.map((n) => {
         const active = page === n.id;
         return (
-          <button key={n.id} onClick={() => go(n.id)} className={cn('flex w-14 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10.5px] transition-colors', active ? 'text-accent' : 'text-muted')}>
+          <button key={n.id} onClick={() => go(n.id)} className={cn('relative flex w-14 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10.5px] transition-colors', active ? 'text-accent' : 'text-muted')}>
+            {n.id === 'settings' && updateBadge && <span className="absolute top-1 right-3 size-1.5 rounded-full bg-warn" aria-label="有新版本" />}
             <n.icon className="size-5" strokeWidth={active ? 2.2 : 1.8} />
             {n.short}
           </button>
@@ -269,6 +276,8 @@ export function Shell({ children }: { children: ReactNode }) {
         </main>
       </div>
       <BottomDock />
+      <UpdateDialog />
+      <NoticePopup />
     </div>
   );
 }
