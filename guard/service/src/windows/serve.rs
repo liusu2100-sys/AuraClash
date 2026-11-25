@@ -8,7 +8,7 @@ use aura_guard::protocol::{Action, Request, Response, PROTOCOL};
 use aura_guard::service::Service;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR};
 use windows_sys::Win32::System::Services::{
@@ -20,6 +20,16 @@ type Guarded = Arc<Service<Windows>>;
 
 static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 static HANDLE: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+/// 过滤器有变动，马上核对，不等下一秒
+static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn wake() {
+    if let Ok(mut woken) = WAKE.0.lock() {
+        *woken = true;
+        WAKE.1.notify_one();
+    }
+}
 
 fn stop_flag() -> Arc<AtomicBool> {
     STOP.get_or_init(Arc::default).clone()
@@ -33,11 +43,22 @@ fn boot() -> Guarded {
 fn serve() -> bool {
     let service = boot();
     let stop = stop_flag();
+    // 通知不可用时，靠每秒一次的检查
+    let _ = engine::watch(wake);
     {
         let (service, stop) = (service.clone(), stop.clone());
         std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_secs(1));
+                let (lock, signal) = &WAKE;
+                if let Ok(mut woken) = lock.lock() {
+                    if !*woken {
+                        woken = match signal.wait_timeout(woken, Duration::from_secs(1)) {
+                            Ok((guard, _)) => guard,
+                            Err(_) => return,
+                        };
+                    }
+                    *woken = false;
+                }
                 service.tick();
             }
         });

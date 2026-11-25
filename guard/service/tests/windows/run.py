@@ -179,7 +179,8 @@ class Capture:
         sh('pktmon stop', check=False)
         sh(rf'pktmon etl2txt {WORK}\cap.etl -o {WORK}\cap.txt', check=False)
         sh('pktmon filter remove', check=False)
-        text = open(WORK + r'\cap.txt', encoding='utf-8', errors='replace').read() if os.path.exists(WORK + r'\cap.txt') else ''
+        raw = open(WORK + r'\cap.txt', 'rb').read() if os.path.exists(WORK + r'\cap.txt') else b''
+        text = raw.decode('utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8', 'replace')
         # 虚拟网卡上的包不算，它是要进隔离内核的：只看源地址是物理网卡地址的
         self.text = text
         self.lines = [l for l in text.splitlines() if '9999' in l]
@@ -363,9 +364,12 @@ def _():
 def _():
     n = filters()
     sh([SERVICE, 'sabotage'])
-    until(lambda: filters() >= n - 40 and status()['phase'] in ('blocked', 'active') and status()['guard'] == 'confirmed', 5, '没有发现')
+    t = time.time()
+    until(lambda: status()['phase'] == 'blocked', 5, '没有发现')
+    took = time.time() - t
     until(lambda: status()['phase'] == 'active', 75, '没有恢复')
     eq(filters(), n, '过滤器条数')
+    return f'{took:.1f} 秒内发现'
 
 
 @test('服务被强杀：阻断还在，内核跟着退出；重启后自动恢复')

@@ -376,6 +376,22 @@ impl Engine {
     }
 }
 
+/// 有过滤器被删时调用 notify。会话要一直开着，所以不释放
+pub fn watch(notify: fn()) -> Win<()> {
+    unsafe extern "system" fn changed(context: *mut core::ffi::c_void, _: *const FWPM_FILTER_CHANGE0) {
+        // 不能在回调里再调过滤平台，只发个信号
+        let notify: fn() = std::mem::transmute(context);
+        notify();
+    }
+    let engine = Engine::open()?;
+    let mut subscription: FWPM_FILTER_SUBSCRIPTION0 = unsafe { std::mem::zeroed() };
+    subscription.flags = FWPM_SUBSCRIPTION_FLAG_NOTIFY_ON_DELETE;
+    let mut handle: HANDLE = null_mut();
+    check(unsafe { FwpmFilterSubscribeChanges0(engine.0, &subscription, Some(changed), notify as *mut core::ffi::c_void, &mut handle) }, &[])?;
+    std::mem::forget(engine);
+    Ok(())
+}
+
 /// 程序文件在过滤平台里的标识
 pub fn app_id(path: &Path) -> Option<Vec<u8>> {
     let mut blob: *mut FWP_BYTE_BLOB = null_mut();
