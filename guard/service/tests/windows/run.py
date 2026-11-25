@@ -156,6 +156,21 @@ def online():
     return curl('https://www.cloudflare.com/cdn-cgi/trace') == '200'
 
 
+def core_connected(ip, port):
+    """隔离内核和这个地址之间有没有建立起来的连接"""
+    pids = core_pids().split(',')
+    return any(f'{ip}:{port}' in l and 'ESTABLISHED' in l and l.split()[-1] in pids for l in sh('netstat -ano -p tcp', check=False).splitlines())
+
+
+REMOTE = {'type': 'trojan', 'server': '1.1.1.1', 'port': 443, 'password': 'p', 'sni': 'cloudflare-dns.com'}
+
+
+def arm_remote():
+    """用一个真实的公网地址当节点：不会真的能代理，只看谁能连上它"""
+    plan = do('prepare', nodes=[REMOTE], lan={'ports': []})['plan']
+    do('arm', planId=plan['planId'], policyVersion=plan['policyVersion'], consent=True)
+
+
 def tun():
     return 'AuraIsolation' in ps("(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue).Name -join ','", check=False)
 
@@ -398,6 +413,24 @@ def _():
     assert not c.leaks, f'泄漏 {len(c.leaks)} 个'
 
 
+print('=== 节点规则', flush=True)
+
+
+@test('不是系统身份运行的内核，程序对也连不上节点')
+def _():
+    do('beginDisable', policyVersion=version())
+    do('finishDisable', policyVersion=version(), restored=True)
+    arm_remote()
+    call({'op': 'activate', 'policyVersion': version()})
+    for _ in range(10):
+        assert not core_connected('1.1.1.1', 443), '连上了'
+        time.sleep(1)
+    do('beginDisable', policyVersion=version())
+    do('finishDisable', policyVersion=version(), restored=True)
+    enable()
+    until(online, 20, '网站打不开')
+
+
 print('=== 关闭', flush=True)
 
 
@@ -449,6 +482,47 @@ def _():
     stop('service')
 
 
+def ordinary_user():
+    """换一个普通用户来连：只能查状态，动不了隔离，建不了同名管道，读不了数据目录"""
+    script = WORK + r'\user.py'
+    out = WORK + r'\user.txt'
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write("""
+import ctypes, json, os, sys
+def call(a):
+    with open(r'%s', 'r+b', buffering=0) as f:
+        f.write(json.dumps({'version': 1, 'operationId': 'a' * 32, 'action': a}).encode() + b'\\n')
+        b = b''
+        while not b.endswith(b'\\n'):
+            d = f.read(65536)
+            if not d: break
+            b += d
+    return json.loads(b)
+r = {}
+try:
+    s = call({'op': 'status'}); r['status'] = s['ok']; r['authorized'] = s['status']['authorized']
+    r['write'] = call({'op': 'beginDisable', 'policyVersion': 1})['error']['code']
+    k = ctypes.WinDLL('kernel32', use_last_error=True); k.CreateNamedPipeW.restype = ctypes.c_void_p
+    h = k.CreateNamedPipeW(r'%s', 3, 8, 16, 65536, 65536, 0, None); r['squat'] = ctypes.get_last_error() if h == ctypes.c_void_p(-1).value else 'created'
+except Exception as e:
+    r['error'] = str(e)
+for path in (r'%s', r'%s'):
+    try: os.listdir(path); r[path[-8:]] = 'readable'
+    except OSError as e: r[path[-8:]] = 'denied'
+open(r'%s', 'w').write(json.dumps(r))
+""" % (PIPE, PIPE, DATA, DATA + r'\core', out))
+    open(out, 'w').close()
+    sh(f'icacls {WORK} /grant *S-1-1-0:(OI)(CI)F')
+    sh(f'icacls {out} /grant *S-1-1-0:F')
+    ps("$p = ConvertTo-SecureString 'Iso-Test-9431!x' -AsPlainText -Force; if (-not (Get-LocalUser isotester -ErrorAction SilentlyContinue)) { New-LocalUser isotester -Password $p | Out-Null; Add-LocalGroupMember -SID S-1-5-32-545 -Member isotester }")
+    ps(f"$c = New-Object System.Management.Automation.PSCredential('isotester', (ConvertTo-SecureString 'Iso-Test-9431!x' -AsPlainText -Force)); Start-Process '{sys.executable}' -ArgumentList '{script}' -Credential $c -WorkingDirectory '{WORK}' -Wait -WindowStyle Hidden")
+    r = json.loads(open(out).read() or '{}')
+    eq((r.get('status'), r.get('authorized'), r.get('write'), r.get('squat')), (True, False, 'CALLER_DENIED', 5), str(r))
+    assert 'readable' not in r.values(), r
+    ps('Remove-LocalUser isotester', check=False)
+    return r
+
+
 print('=== 安装', flush=True)
 
 
@@ -464,9 +538,14 @@ def _():
     allowed = json.load(open(DATA + r'\allowed.json'))
     assert sid in allowed['users'] and len(allowed['programs']) == 1, allowed
     until(lambda: call({'op': 'status'})['status']['supported'], 20, '服务没有应答')
-    # 用假的公网节点装阻断，看卸载会不会先恢复
-    plan = do('prepare', nodes=[{'type': 'trojan', 'server': '8.8.8.8', 'port': 443, 'password': 'p', 'sni': 'node.example.com'}], lan={'ports': []})['plan']
-    do('arm', planId=plan['planId'], policyVersion=plan['policyVersion'], consent=True)
+    # 真正的系统身份：隔离内核连得上节点，别的程序连不上
+    arm_remote()
+    assert not tcp('1.1.1.1', 443)
+    call({'op': 'activate', 'policyVersion': version()})
+    until(lambda: core_connected('1.1.1.1', 443), 40, '隔离内核连不上节点')
+    assert not tcp('1.1.1.1', 443, ETH), '别的程序也能连节点'
+    print('      普通用户：', ordinary_user())
+    do('update', policyVersion=version(), change={'kind': 'suspend', 'reason': 'traffic'})
     assert not tcp('1.1.1.1', 443)
     sh('net stop AuraIsolation')
     assert not tcp('1.1.1.1', 443), '停服务不该放开'
