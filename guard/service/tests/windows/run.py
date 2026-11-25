@@ -7,6 +7,7 @@
 import ctypes, json, os, re, shutil, socket, subprocess, sys, threading, time, uuid
 
 sys.stdout.reconfigure(encoding='utf-8')
+sys.stderr.reconfigure(encoding='utf-8')
 SRC_SERVICE, SRC_CORE = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 WORK = r'C:\iso-test'
 SERVICE, CORE, NODE_EXE = WORK + r'\aura-isolation.exe', WORK + r'\aura-core.exe', WORK + r'\ss-node.exe'
@@ -230,13 +231,18 @@ ETH = ps(f"(Get-NetIPAddress -InterfaceIndex {route['InterfaceIndex']} -AddressF
 print(f'网卡 {IFACE}，地址 {ETH}，网关 {GATEWAY}', flush=True)
 sh(f'netsh interface ipv4 set interface interface="{IFACE}" dhcpstaticipcoexistence=enabled', check=False)
 sh(f'netsh interface ipv4 add address "{IFACE}" {NODE} 255.255.255.255', check=False)
-until(lambda: NODE in ps(f"(Get-NetIPAddress -AddressFamily IPv4).IPAddress -join ','"), 20, '节点地址没加上')
+until(lambda: 'Preferred' in ps(f'(Get-NetIPAddress -IPAddress {NODE}).AddressState'), 30, '节点地址没加上')
 os.makedirs(WORK + r'\node')
 with open(WORK + r'\node\config.yaml', 'w') as f:
     f.write(f'mode: rule\nlog-level: error\nipv6: false\ninterface-name: {json.dumps(IFACE)}\ndns: {{enable: true, ipv6: false, nameserver: ["https://1.1.1.1/dns-query"], default-nameserver: [1.1.1.1]}}\n'
             f'listeners:\n  - {{name: n, type: shadowsocks, listen: {NODE}, port: 8388, cipher: aes-256-gcm, password: e2e-ss-password, udp: true}}\nrules:\n  - MATCH,DIRECT\n')
-procs['node'] = subprocess.Popen([NODE_EXE, '-d', WORK + r'\node', '-f', WORK + r'\node\config.yaml'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-until(lambda: tcp(NODE, 8388), 20, '节点没有起来')
+procs['node'] = subprocess.Popen([NODE_EXE, '-d', WORK + r'\node', '-f', WORK + r'\node\config.yaml'], stdout=open(WORK + r'\node.log', 'wb'), stderr=subprocess.STDOUT)
+try:
+    until(lambda: tcp(NODE, 8388), 40, '节点没有起来')
+except AssertionError:
+    print(open(WORK + r'\node.log', encoding='utf-8', errors='replace').read()[-1500:], procs['node'].poll())
+    print(sh('netstat -ano -p tcp | findstr 8388', check=False), ps('Get-NetIPAddress -AddressFamily IPv4 | Format-Table IPAddress,InterfaceAlias,AddressState,PrefixOrigin | Out-String'))
+    raise
 start_service()
 
 print('=== 平时', flush=True)

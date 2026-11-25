@@ -132,9 +132,12 @@ jobs:
       - name: 打包
         shell: bash
         run: |
+          (cd guard/service && cargo build --locked --release)
           if [ "$RUNNER_OS" = Linux ]; then
-            (cd guard/service && cargo build --locked --release)
-            extra=(--config src-tauri/tauri.isolation.conf.json)
+            extra=(--config src-tauri/tauri.isolation.linux.conf.json)
+          else
+            cp guard/service/target/release/aura-isolation.exe src-tauri/binaries/aura-isolation-${{ matrix.target }}.exe
+            extra=(--config src-tauri/tauri.isolation.windows.conf.json)
           fi
           npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${extra[@]}"
       - name: 上传到草稿发布
