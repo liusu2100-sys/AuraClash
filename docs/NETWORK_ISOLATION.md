@@ -9,10 +9,10 @@
 |---|---|
 | 共用引擎、客户端协议、界面 | 已完成 |
 | Linux 服务（nftables、TUN、策略路由，随 deb 安装） | 已完成，自动测试通过，等真机验收 |
-| Windows 服务（WFP） | 未开始 |
+| Windows 服务（过滤平台 WFP，由程序请求提权后安装） | 已完成，自动测试通过，等真机验收 |
 | macOS 服务（PF，用管理员密码安装，不需要 Developer ID 证书） | 未开始 |
 
-没有服务的平台上界面不出现这个功能，也不改任何系统设置。Linux 上只有装了 deb 才有。
+没有服务的平台上界面不出现这个功能，也不改任何系统设置。Linux 上只有装了 deb 才有；Windows 上第一次用时点“安装隔离服务”。
 打开 `isolation-test` 编译选项的隔离测试版会去连测试用的假服务。
 
 它和现有的“Claude 专用线路 / 严格防直连”（[MACOS_GUARD.md](MACOS_GUARD.md)）是两套东西，互不影响，也不能同时开。
@@ -22,7 +22,7 @@
 - `guard/`：独立的 Rust 库，不依赖界面。启停事务、节点准入、规则和内核配置的生成、协议都在这里，各平台的服务共用。
 - `guard/src/fake.rs`：内存里的假平台，给每一次系统调用编号，可以指定第几次出错、出错前还是出错后生效、或者服务当场崩溃。
 - `guard/src/bin/fake_service.rs`：用假平台跑起来的服务，给真实应用实测用，不进安装包。
-- `guard/service/`：真正的系统服务 `aura-isolation`。现在只有 Linux。
+- `guard/service/`：真正的系统服务 `aura-isolation`，有 Linux 和 Windows。
 - `src-tauri/src/isolation.rs`：客户端。选节点、核验地址、走完开关流程、按账号状态暂停和恢复。
 - `core/aura/isolation.go`：`POST /aura/isolation/pin`，经指定节点完成一次访问，返回实际拨号的 IPv4:端口。
 - `src/components/isolation/`、`src/lib/isolation.ts`：界面。
@@ -86,12 +86,25 @@ VLESS、Trojan 必须 TLS 并校验证书。字段按协议列白名单，不认
 
 真机测试步骤见 [ISOLATION_TEST_LINUX.md](ISOLATION_TEST_LINUX.md)。
 
+## Windows 服务
+
+- **阻断**：自己的子层（权重最高），往外连、别人连进来、替虚拟机转发三处都默认阻断，IPv4、IPv6 都管。阻断、回环、DHCP 是持久的，重启后还在；另有一份开机阶段的，过滤引擎起来之前就生效。带网卡编号、程序的放行重启后作废，由服务重新加。
+- **换规则**：在一个事务里增删，阻断的过滤器从不动，没有空隙。过滤器的编号由内容算出来，读回编号、条件数、标记、权重逐条比对；被删时系统会通知，零点几秒内补回。
+- **节点放行**：要同时满足装在受保护目录里的 `aura-core.exe`、以系统身份运行、目标是批准的地址。
+- **隔离内核**：由服务拉起，放进随服务退出的作业对象。虚拟网卡、路由、网卡上的 DNS 都跟着内核走，内核没了就没了。
+- **文件**：程序在 `Program Files\AuraClash Isolation`（普通用户只读），恢复记录和名单在 `ProgramData\AuraClash Isolation`（只有系统和管理员能进）。目录归属不对就不用。
+- **身份**：安装时记下用户和 `AuraClash.exe` 的内容摘要，以后只认这个用户用这个程序；程序更新后要再授权一次。管道归管理员组所有，客户端靠这个认服务；普通用户建不了同名管道。
+- **不兼容时拒绝开启**：别的 TUN、VPN 网卡，别的程序的全放行规则，Hyper-V 外部交换机。
+
+真机测试步骤见 [ISOLATION_TEST_WINDOWS.md](ISOLATION_TEST_WINDOWS.md)。
+
 ## 测试
 
 ```sh
 cd guard && cargo test --features fake          # 引擎：单元 + 故障
 guard/service/tests/netns/run.sh <服务> <内核>     # Linux 服务：真实 nftables、TUN、路由，在容器的网络命名空间里
 guard/service/tests/deb/run.sh <安装包>          # 安装包：带 systemd 的 Debian 13 容器
+python guard/service/tests/windows/run.py <服务> <内核>   # Windows 服务：真实过滤平台和系统服务，会短暂断网，只在一次性的机器上跑
 cd core && go test ./...                        # 含 /aura/isolation/pin
 cd src-tauri && cargo test isolation            # 客户端：重发、状态新旧、联系不上、账号联动、流量账
 npm test                                        # 界面

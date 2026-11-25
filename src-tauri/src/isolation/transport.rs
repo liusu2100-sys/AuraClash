@@ -49,7 +49,7 @@ pub fn platform(root: &std::path::Path) -> Option<Arc<dyn Transport>> {
     }
     #[cfg(windows)]
     {
-        Some(Arc::new(windows::Service::default()))
+        Some(Arc::new(windows::Service))
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -212,7 +212,6 @@ mod windows {
 
     const PIPE: &str = r"\\.\pipe\aura-isolation";
 
-    #[derive(Default)]
     pub struct Service;
 
     fn wide(s: &str) -> Vec<u16> {
