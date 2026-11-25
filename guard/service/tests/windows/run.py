@@ -184,7 +184,9 @@ class Capture:
         # 虚拟网卡上的包不算，它是要进隔离内核的：只看源地址是物理网卡地址的
         self.text = text
         self.lines = [l for l in text.splitlines() if '9999' in l]
-        self.leaks = [l for l in self.lines if ETH in l]
+        # 抓包工具把被过滤平台丢弃的包也记下来（Drop），那是拦住了的
+        self.drops = [l for l in self.lines if 'Drop' in l]
+        self.leaks = [l for l in self.lines if ETH in l and 'Drop' not in l]
 
 
 class Noise:
@@ -284,9 +286,10 @@ def _():
         assert not tcp('1.1.1.1', 443, ETH), '绑定网卡也不该通'
         time.sleep(1)
     assert not c.leaks, f'泄漏 {c.leaks[:2]}'
+    assert c.drops, '没有看到拦截'
     srv = socket.create_server(('127.0.0.1', 0))
     assert tcp('127.0.0.1', srv.getsockname()[1]), '回环不通'
-    return f'{filters()} 条过滤器'
+    return f'{filters()} 条过滤器，拦下 {len(c.drops)} 个乱发的包'
 
 
 @test('数据目录只有系统和管理员能进')
