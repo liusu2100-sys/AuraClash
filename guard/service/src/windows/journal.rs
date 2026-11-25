@@ -26,6 +26,7 @@ pub fn write(to: &Path, data: &[u8]) -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
+        security::own(&tmp).map_err(std::io::Error::other)?;
         replace(&tmp, to)
     })();
     if result.is_err() {

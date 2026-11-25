@@ -3,7 +3,7 @@
 use super::{from_wide, wide};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE};
-use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, TokenUser, WinBuiltinAdministratorsSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
     TOKEN_USER,
@@ -96,6 +96,20 @@ pub fn owned_by_system(path: &Path) -> bool {
     unsafe { LocalFree(sd) };
     // LocalSystem、Administrators、TrustedInstaller
     sid == "S-1-5-18" || sid == "S-1-5-32-544" || sid.starts_with("S-1-5-80-956008885-")
+}
+
+/// 归属改成管理员组。有的系统上管理员建的文件归个人，之后会被当成不可信
+pub fn own(path: &Path) -> Result<(), String> {
+    let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut len = sid.len() as u32;
+    let name = wide(&path.to_string_lossy());
+    let r = unsafe {
+        if CreateWellKnownSid(WinBuiltinAdministratorsSid, std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut len) == 0 {
+            return Err("安全标识无效".into());
+        }
+        SetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, sid.as_mut_ptr().cast(), std::ptr::null_mut(), std::ptr::null(), std::ptr::null())
+    };
+    if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("改不了 {} 的归属（{r}）", path.display())) }
 }
 
 pub fn program_dir() -> PathBuf {

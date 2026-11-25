@@ -105,6 +105,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
     // 先删再复制：不继承来源文件的归属和权限
     let _ = fs::remove_file(&tmp);
     fs::copy(from, &tmp).map_err(|_| format!("复制 {} 失败", from.display()))?;
+    security::own(&tmp)?;
     for _ in 0..50 {
         if super::journal::replace(&tmp, to).is_ok() {
             return Ok(());

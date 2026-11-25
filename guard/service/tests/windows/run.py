@@ -41,6 +41,11 @@ def test(name):
         except Exception as e:
             failures.append(name)
             print(f'  ✗ {name}\n      {e}  ({time.time() - t:.1f}s)', flush=True)
+            try:
+                s = status()
+                print('      状态', {k: s.get(k) for k in ('phase', 'guard', 'capture', 'proxyProbe', 'suspended', 'error')}, '过滤器', filters(), '虚拟网卡', tun(), '内核', core_pids(), flush=True)
+            except Exception as x:
+                print('      状态读不到', x, flush=True)
     return wrap
 
 
@@ -176,7 +181,8 @@ class Capture:
         sh('pktmon filter remove', check=False)
         text = open(WORK + r'\cap.txt', encoding='utf-8', errors='replace').read() if os.path.exists(WORK + r'\cap.txt') else ''
         # 虚拟网卡上的包不算，它是要进隔离内核的：只看源地址是物理网卡地址的
-        self.leaks = [l for l in text.splitlines() if '9999' in l and (ETH + '.' in l or '2606' in l)]
+        self.lines = [l for l in text.splitlines() if '9999' in l]
+        self.leaks = [l for l in self.lines if ETH in l]
 
 
 class Noise:
@@ -260,14 +266,7 @@ def _():
 def _():
     with Capture() as c, Noise():
         time.sleep(2)
-    assert c.leaks, '抓包没看到'
-
-
-@test('数据目录只有系统和管理员能进')
-def _():
-    out = sh(f'icacls "{DATA}"')
-    assert 'SYSTEM:(OI)(CI)(F)' in out and 'Administrators:(OI)(CI)(F)' in out, out
-    assert not re.search(r'(Users|Everyone|Authenticated)', out), out
+    assert c.leaks, f'抓包没看到 {c.lines[:3]} {sh(chr(34) + "pktmon" + chr(34) + " list", check=False)[:600]}'
 
 
 print('=== 阻断', flush=True)
@@ -286,6 +285,13 @@ def _():
     srv = socket.create_server(('127.0.0.1', 0))
     assert tcp('127.0.0.1', srv.getsockname()[1]), '回环不通'
     return f'{filters()} 条过滤器'
+
+
+@test('数据目录只有系统和管理员能进')
+def _():
+    out = sh(f'icacls "{DATA}"')
+    assert 'SYSTEM:(OI)(CI)(F)' in out and 'Administrators:(OI)(CI)(F)' in out, out
+    assert not re.search(r'(Users|Everyone|Authenticated)', out), out
 
 
 print('=== 开启', flush=True)

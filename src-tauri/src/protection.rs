@@ -551,7 +551,9 @@ pub fn spawn_monitor(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{settings::Settings, state::Dirs};
+    use crate::settings::Settings;
+    #[cfg(unix)]
+    use crate::state::Dirs;
     #[cfg(unix)]
     use std::sync::{Arc, atomic::AtomicU8};
     #[cfg(unix)]
