@@ -84,7 +84,7 @@ npm run tauri build
 
 Claude 专用线路的一键开启与关闭恢复见 [专用线路说明](docs/CLAUDE_ROUTING.md)；macOS 严格防直连助手、签名与实机验收边界见 [系统助手](docs/MACOS_GUARD.md)。macOS 首次开发或打包前还需运行 npm run guard:build；临时签名测试助手不能安装为系统服务。
 
-严格隔离（全机公网只走所选节点）的共用引擎、协议和界面在开发中，系统服务还没有，正式版不出现这个功能，见 [严格隔离](docs/NETWORK_ISOLATION.md)。
+严格隔离（全机公网只走所选节点）的 Linux 服务在测试，Windows 和 macOS 的还没有，没有服务的平台上不出现这个功能，见 [严格隔离](docs/NETWORK_ISOLATION.md)。
 
 ## 目录
 

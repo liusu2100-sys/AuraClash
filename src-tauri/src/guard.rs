@@ -125,7 +125,7 @@ async fn approved_helper_action(action: &str, installed: bool) -> Result<(), Str
 }
 #[tauri::command]
 pub async fn install_guard_service(app: AppHandle) -> Result<GuardStatus, String> {
-    #[cfg(not(target_os = "macos"))] { let _ = app; return Err("GUARD_PLATFORM_UNSUPPORTED".into()); }
+    #[cfg(not(target_os = "macos"))] { let _ = app; Err("GUARD_PLATFORM_UNSUPPORTED".into()) }
     #[cfg(target_os = "macos")] {
         approved_helper_action("--install", false).await?;
         let state = app.state::<AppState>();
@@ -139,7 +139,7 @@ pub async fn install_guard_service(app: AppHandle) -> Result<GuardStatus, String
 }
 #[tauri::command]
 pub async fn recover_guard_service(app: AppHandle) -> Result<GuardStatus, String> {
-    #[cfg(not(target_os = "macos"))] { let _ = app; return Err("GUARD_PLATFORM_UNSUPPORTED".into()); }
+    #[cfg(not(target_os = "macos"))] { let _ = app; Err("GUARD_PLATFORM_UNSUPPORTED".into()) }
     #[cfg(target_os = "macos")] {
         let state = app.state::<AppState>();
         let _operation = state.protection.gate.lock().await;
@@ -161,7 +161,7 @@ pub async fn recover_guard_service(app: AppHandle) -> Result<GuardStatus, String
 pub async fn uninstall_guard_service(app: AppHandle) -> Result<GuardStatus, String> {
     let state = app.state::<AppState>();
     if cached(&state).armed || crate::protection::strict_enabled(&state) { return Err("RELEASE_BEFORE_UNINSTALL".into()); }
-    #[cfg(not(target_os = "macos"))] { return Err("GUARD_PLATFORM_UNSUPPORTED".into()); }
+    #[cfg(not(target_os = "macos"))] { Err("GUARD_PLATFORM_UNSUPPORTED".into()) }
     #[cfg(target_os = "macos")] {
         approved_helper_action("--uninstall", true).await?;
         Ok(inspect(&state).await)

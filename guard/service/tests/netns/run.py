@@ -260,12 +260,17 @@ def direct_ok():
     return curl(f'http://{SITE}/') == HOST
 
 
+def core_pid():
+    """隔离内核的进程号。已经退出、只是没人收尸的不算"""
+    return sh('pgrep -u aura-isolation -r S,R,D', check=False).strip()
+
+
 def no_leftovers():
     eq(table(), None, '规则还在')
     rules = ns('host', 'ip rule; ip route show table all | grep -E "28642|aura-iso" || true')
     assert '764' not in rules and '28642' not in rules and 'aura-iso0' not in rules, rules
     assert not os.path.exists('/var/lib/aura-isolation/journal.json'), '记录还在'
-    eq(sh('pgrep -u aura-isolation', check=False).strip(), '', '内核还在')
+    eq(core_pid(), '', '内核还在')
 
 
 # —— 抓包：网关侧看到的、从被隔离的电脑发出来的每一个 IP 包 ——
@@ -495,7 +500,7 @@ def _():
 
 @test('隔离内核没有任何特权')
 def _():
-    pid = sh('pgrep -u aura-isolation').split()[0]
+    pid = core_pid()
     text = open(f'/proc/{pid}/status').read()
     for k in ('CapEff', 'CapPrm', 'CapBnd' if False else 'CapAmb'):
         assert re.search(rf'{k}:\s*0+\n', text), re.search(rf'{k}:.*', text).group(0)
@@ -506,9 +511,9 @@ def _():
 
 @test('开启请求处理完以后，隔离内核一直是同一个进程')
 def _():
-    pid = sh('pgrep -u aura-isolation').strip()
+    pid = core_pid()
     time.sleep(4)
-    eq(sh('pgrep -u aura-isolation', check=False).strip(), pid, '内核换过')
+    eq(core_pid(), pid, '内核换过')
     s = status()
     assert s['uptimeSeconds'] >= 4 and not s.get('error'), s
 
@@ -592,7 +597,7 @@ def _():
         stop('service')
         time.sleep(1)
         assert table() is not None, '规则没了'
-        eq(sh('pgrep -u aura-isolation', check=False).strip(), '', '内核没有跟着退出')
+        eq(core_pid(), '', '内核没有跟着退出')
         assert start_service(), '就绪时还没有阻断'
         until(lambda: status()['phase'] == 'active', 75, '没有恢复')
         sniff.clean()

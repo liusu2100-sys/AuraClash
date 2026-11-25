@@ -40,9 +40,13 @@ pub fn platform(root: &std::path::Path) -> Option<Arc<dyn Transport>> {
     }
     let _ = root;
     #[cfg(target_os = "linux")]
-    return Some(Arc::new(linux::Service::default()));
+    {
+        Some(Arc::new(linux::Service::default()))
+    }
     #[cfg(not(target_os = "linux"))]
-    None
+    {
+        None
+    }
 }
 
 #[cfg(all(unix, any(test, target_os = "linux", feature = "isolation-test")))]

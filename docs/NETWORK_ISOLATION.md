@@ -5,16 +5,15 @@
 
 ## 现在的状态
 
-| 阶段 | 内容 | 状态 |
-|---|---|---|
-| 1 | 共用引擎、客户端协议、界面、假平台上的故障测试 | 已完成，本文描述的就是这一阶段 |
-| 2 | macOS 系统服务（PF、专用用户、TUN、路由、DNS） | 未开始。首版用 PF |
-| 3 | Windows 系统服务（WFP） | 未开始 |
-| 4 | 安装、升级、离线恢复 | 未开始 |
-| 5 | 各平台真机验收 | 未开始 |
+| 部分 | 状态 |
+|---|---|
+| 共用引擎、客户端协议、界面 | 已完成 |
+| Linux 服务（nftables、TUN、策略路由，随 deb 安装） | 已完成，自动测试通过，等真机验收 |
+| Windows 服务（WFP） | 未开始 |
+| macOS 服务（PF，用管理员密码安装，不需要 Developer ID 证书） | 未开始 |
 
-**正式版里现在没有隔离服务**：`transport::platform()` 总是返回“没有”，界面不出现这个功能，也不改任何系统设置。
-打开 `isolation-test` 编译选项的隔离测试版才会去连测试用的假服务。
+没有服务的平台上界面不出现这个功能，也不改任何系统设置。Linux 上只有装了 deb 才有。
+打开 `isolation-test` 编译选项的隔离测试版会去连测试用的假服务。
 
 它和现有的“Claude 专用线路 / 严格防直连”（[MACOS_GUARD.md](MACOS_GUARD.md)）是两套东西，互不影响，也不能同时开。
 
@@ -23,6 +22,7 @@
 - `guard/`：独立的 Rust 库，不依赖界面。启停事务、节点准入、规则和内核配置的生成、协议都在这里，各平台的服务共用。
 - `guard/src/fake.rs`：内存里的假平台，给每一次系统调用编号，可以指定第几次出错、出错前还是出错后生效、或者服务当场崩溃。
 - `guard/src/bin/fake_service.rs`：用假平台跑起来的服务，给真实应用实测用，不进安装包。
+- `guard/service/`：真正的系统服务 `aura-isolation`。现在只有 Linux。
 - `src-tauri/src/isolation.rs`：客户端。选节点、核验地址、走完开关流程、按账号状态暂停和恢复。
 - `core/aura/isolation.go`：`POST /aura/isolation/pin`，经指定节点完成一次访问，返回实际拨号的 IPv4:端口。
 - `src/components/isolation/`、`src/lib/isolation.ts`：界面。
@@ -71,10 +71,27 @@ VLESS、Trojan 必须 TLS 并校验证书。字段按协议列白名单，不认
 开启前先把没报的流量报上去，并留下还没报完的小时，免得隔离期间的上报比之前少。
 服务崩溃最多少记一分钟。隔离内核必须把字节数交给服务，这是阶段 2 的要求。
 
+## Linux 服务
+
+- **阻断**：自己的一张表 `inet aura_isolation`，输出和转发两个钩子默认丢弃。链一直在，每次在一个事务里只换规则——删表再建会漏包（压力实验每次替换漏几个，保留链一个不漏）。
+- **核对**：把“应该是什么样”装进一张不生效的临时表，读出来和现在的逐条比。平时靠内核的 nftables 变动通知，另外每 5 秒完整核对一次。
+- **隔离内核**：以专用用户 `aura-isolation` 运行，没有任何特权，禁止提权。TUN 由服务建好，把描述符交给它。出口规则只放行这个用户连批准的节点。
+- **路由**：策略路由（优先级 7640～7643，表 28642）。内核的用户走主路由表，别的默认走 TUN。
+- **DNS**：不改 `resolv.conf` 和 NetworkManager。发往 53 端口的查询在规则里转给隔离内核，规则移除后自动复原。
+- **容器**：只连着本机容器的网桥照常互通，容器上网也只能走 TUN。网桥接上能出去的网卡就不再放行。
+- **开机**：服务在网络起来之前先按恢复记录重建阻断，再通知 systemd 就绪。程序起不来时由静态规则 `sealed.nft` 顶上。
+- **身份**：管理员用 `pkexec` 授权过的用户，并且是安装好的 `/usr/bin/auraclash` 发起的，才能操作。其他人只能查状态。
+- **连通探测**：经 TUN 查一个随机名字的 DNS，由内核经节点上的加密 DNS 回答，能收到应答说明虚拟网卡、内核、节点、证书都通。
+- **不兼容时拒绝开启**：别的 TUN 或 WireGuard、macvlan/ipvlan（含 Docker 的）、nftables 流量卸载、Debian Proxy Guard。
+
+真机测试步骤见 [ISOLATION_TEST_LINUX.md](ISOLATION_TEST_LINUX.md)。
+
 ## 测试
 
 ```sh
 cd guard && cargo test --features fake          # 引擎：单元 + 故障
+guard/service/tests/netns/run.sh <服务> <内核>     # Linux 服务：真实 nftables、TUN、路由，在容器的网络命名空间里
+guard/service/tests/deb/run.sh <安装包>          # 安装包：带 systemd 的 Debian 13 容器
 cd core && go test ./...                        # 含 /aura/isolation/pin
 cd src-tauri && cargo test isolation            # 客户端：重发、状态新旧、联系不上、账号联动、流量账
 npm test                                        # 界面
@@ -83,4 +100,6 @@ NETBOARD_DIR=<netboard 目录> npm run test:app:isolation   # 真实应用 + 真
 
 故障测试里有三个穷举：每一次系统调用都试一遍“出错”和“崩溃”、每个系统接口从某次起一直坏、每一处崩溃后整机重启。任何一种情况都不能出现“用户以为在隔离，规则却没了”，而且最后总能干净地关掉。
 
-这些测试都不碰真实的 PF、TUN、路由、DNS 和系统代理，**不能代替真机验收**。PF 规则、开机阶段、切换网络、睡眠唤醒、IPv6、DNS 的实际效果要在阶段 2 的虚拟机或测试机上验。
+Linux 服务的系统测试在网关侧抓包，一边不停乱发 TCP、UDP、DNS、IPv6、局域网流量，凡是没经过节点的出站包都算泄漏。
+
+这些测试都不碰宿主机的网络，**不能代替真机验收**。开机阶段、切换 Wi-Fi、睡眠唤醒要在测试机上验。
