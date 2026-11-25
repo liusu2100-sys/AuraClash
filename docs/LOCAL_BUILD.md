@@ -26,7 +26,7 @@ npm run pack -- windows         # 只打一个
 |---|---|---|
 | `linux` | `AuraClash_*_amd64.deb`，含隔离服务 | Docker（Ubuntu 22.04，x64） |
 | `linux-arm64` | `AuraClash_*_arm64.deb`，给安装包测试用，也能装 | Docker（Ubuntu 22.04，arm64） |
-| `windows` | `AuraClash_*_x64-setup.exe`，含隔离服务 | Docker 里交叉编译（cargo-xwin、NSIS） |
+| `windows` | `AuraClash_*_x64-setup.exe`，含隔离服务 | Windows 上直接编译；别的系统在 Docker 里交叉编译（cargo-xwin、NSIS） |
 | `macos` | `AuraClash_*_aarch64.dmg`，装了 `x86_64-apple-darwin` 目标时另有 x64 | 本机 |
 | `windows-test` | `packages/windows-isolation-test/`，Windows 隔离服务的系统测试包 | 同 `windows` |
 
@@ -38,6 +38,47 @@ npm run pack -- windows         # 只打一个
 
 照旧用环境变量，脚本会带进容器：`AURA_API_BASE`、`AURA_LEASE_PUBLIC_KEY`、`AURA_UPDATER_PUBKEY`。
 要生成更新包，再设 `TAURI_SIGNING_PRIVATE_KEY`（私钥内容或文件路径）和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
+
+### 在 Windows 上
+
+Windows 10/11 x64，装好：
+
+| 工具 | 说明 |
+|---|---|
+| Git、Node.js 22+ | — |
+| Go | 不低于 `core/go.mod` 里的版本 |
+| Rust | 用 rustup 安装，默认工具链 `stable-x86_64-pc-windows-msvc` |
+| Visual Studio Build Tools 2022 | 勾选“使用 C++ 的桌面开发” |
+
+不用装 CMake、NASM 和 NSIS：前两个用不到，NSIS 由打包工具第一次打包时自动下载（从 GitHub 下，要能访问）。不用 Docker。
+
+```powershell
+git clone -b dev git@github.com:liusu2100-sys/AuraClash.git
+cd AuraClash
+npm ci
+npm run pack
+```
+
+运营版在 `npm run pack` 之前先设环境变量，只对当前窗口有效：
+
+```powershell
+$env:AURA_API_BASE = "https://第一个域名,https://第二个域名"
+$env:AURA_LEASE_PUBLIC_KEY = "后台公钥"
+npm run pack
+```
+
+环境变量改了以后重新打包即可，会自动重新编译。产物同样在 `packages\`。`npm run pack -- windows-test` 打出系统测试包，可以直接在这台机器上跑。
+
+装了 Docker Desktop 的话，Windows 上也能打 Linux x64 的包，不用模拟，比在 Apple 芯片上快：`npm run pack -- linux`。macOS 的包只能在 macOS 上打。
+
+`npm run check` 要 bash，Windows 上改为逐条运行：
+
+```powershell
+cd core; go vet ./...; go test ./...; cd ..
+npm run typecheck; npm test
+cd guard; cargo test --locked --features fake; cd service; cargo test --locked; cd ..\..
+npm run core:build; cd src-tauri; cargo test --locked; cd ..
+```
 
 ### 签名
 

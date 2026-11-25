@@ -75,6 +75,10 @@ docker run --rm --platform linux/amd64 -v "$PWD/packages/check:/t:ro" aura-pack-
   ],
 };
 
+if (process.platform === 'win32') {
+  console.error('Windows 上没有 bash，跑不了这个脚本，命令见 docs/LOCAL_BUILD.md 的“在 Windows 上”');
+  process.exit(2);
+}
 const asked = process.argv.slice(2);
 for (const g of asked) if (!GROUPS[g]) throw new Error(`没有这一组：${g}。可选 ${Object.keys(GROUPS).join(' ')}`);
 const groups = (asked.length ? asked : Object.keys(GROUPS)).filter((g) => g !== 'mac' || process.platform === 'darwin');

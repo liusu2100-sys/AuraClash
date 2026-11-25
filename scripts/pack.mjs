@@ -1,8 +1,8 @@
-// 在本机打各平台的安装包，不用 GitHub。
+// 在本机打各平台的安装包，不用 GitHub。macOS 和 Windows 上都能用。
 // 用法：npm run pack -- linux windows macos    （不写平台就全打）
 //   linux    x64 的 deb，含隔离服务。在 Docker 里编译
 //   linux-arm64  arm64 的 deb。Apple 芯片的 Mac 上用它在原生容器里跑安装包测试
-//   windows  x64 的安装程序，含隔离服务。在 Docker 里交叉编译
+//   windows  x64 的安装程序，含隔离服务。在 Windows 上直接编译，别的系统在 Docker 里交叉编译
 //   macos    arm64 和 x64 的 app、dmg，临时签名。只能在 macOS 上打
 //   windows-test  Windows 隔离服务的系统测试包，拿到一次性的 Windows 机器上跑
 // 产物在 packages/，附 SHA256SUMS。
@@ -24,7 +24,11 @@ const signing = !!process.env.TAURI_SIGNING_PRIVATE_KEY;
 // 界面在本机构建一次，各平台共用
 const COMMON = { build: { beforeBuildCommand: null }, ...(signing ? { bundle: { createUpdaterArtifacts: true } } : {}) };
 
+const onWindows = process.platform === 'win32';
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { cwd: ROOT, stdio: 'inherit', ...opts });
+// Windows 上的 npm、npx 是 .cmd，不能直接启动，改成用 node 跑它们的脚本
+const npm = (...args) => (process.env.npm_execpath ? run(process.execPath, [process.env.npm_execpath, ...args]) : run('npm', args));
+const tauri = (args, opts) => run(process.execPath, [join(ROOT, 'node_modules/@tauri-apps/cli/tauri.js'), ...args], opts);
 const read = (cmd, args) => execFileSync(cmd, args, { cwd: ROOT }).toString().trim();
 const step = (text) => console.log(`\n—— ${text}`);
 
@@ -75,6 +79,33 @@ tauri build --target ${triple} --bundles deb --config ${q(COMMON)} --config src-
 cp src-tauri/target/${triple}/release/bundle/deb/*.deb* /out/`, 'linux');
 }
 
+const SERVICE = join(ROOT, 'guard/service');
+
+/** 在 Windows 上直接编译。要在 guard/service 里跑 cargo，那里的配置把运行库编进程序 */
+function windowsNative() {
+  core(WINDOWS);
+  run('cargo', ['build', '--locked', '--release', '--target', WINDOWS], { cwd: SERVICE });
+  copyFileSync(join(SERVICE, 'target', WINDOWS, 'release/aura-isolation.exe'), join(ROOT, `src-tauri/binaries/aura-isolation-${WINDOWS}.exe`));
+  tauri(['build', '--target', WINDOWS, '--bundles', 'nsis', '--config', JSON.stringify(COMMON), '--config', 'src-tauri/tauri.isolation.windows.conf.json']);
+  const bundle = join(ROOT, 'src-tauri/target', WINDOWS, 'release/bundle/nsis');
+  for (const f of readdirSync(bundle).filter((f) => /-setup\.exe(\.sig)?$/.test(f))) copyFileSync(join(bundle, f), join(OUT, f));
+}
+
+function windowsTestNative() {
+  core(WINDOWS);
+  run('cargo', ['build', '--locked', '--release', '--target', WINDOWS, '--features', 'test-hooks', '--target-dir', 'target/hooks'], { cwd: SERVICE });
+  const messages = execFileSync('cargo', ['test', '--locked', '--no-run', '--target', WINDOWS, '--message-format=json'], { cwd: SERVICE, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 28 }).toString();
+  const unit = messages.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).filter((m) => m.executable && m.profile?.test).pop().executable;
+  const dir = join(OUT, 'windows-isolation-test');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(join(SERVICE, 'target/hooks', WINDOWS, 'release/aura-isolation.exe'), join(dir, 'aura-isolation.exe'));
+  copyFileSync(join(ROOT, `src-tauri/binaries/aura-core-${WINDOWS}.exe`), join(dir, `aura-core-${WINDOWS}.exe`));
+  copyFileSync(join(SERVICE, 'tests/windows/run.py'), join(dir, 'run.py'));
+  copyFileSync(unit, join(dir, 'unit-tests.exe'));
+  writeFileSync(join(dir, 'run.cmd'), ['@echo off', 'cd /d %~dp0', 'unit-tests.exe || goto end', `python run.py aura-isolation.exe aura-core-${WINDOWS}.exe`, ':end', 'pause', ''].join('\r\n'));
+}
+
 function windows() {
   core(WINDOWS);
   inDocker('windows', '', `
@@ -107,7 +138,7 @@ function macos() {
     // 没有证书时用临时签名，签名要完整：只有链接器签名的包，下载后会被系统当成损坏
     const config = { ...COMMON, bundle: { ...COMMON.bundle, macOS: { signingIdentity: process.env.APPLE_SIGNING_IDENTITY ?? '-' } } };
     // CI=true：不打开访达排版窗口
-    run('npx', ['tauri', 'build', '--target', triple, '--bundles', 'app,dmg', '--config', JSON.stringify(config)], { env: { ...process.env, CI: 'true' } });
+    tauri(['build', '--target', triple, '--bundles', 'app,dmg', '--config', JSON.stringify(config)], { env: { ...process.env, CI: 'true' } });
     const bundle = join(ROOT, 'src-tauri/target', triple, 'release/bundle');
     const app = join(bundle, 'macos/AuraClash.app');
     run('codesign', ['--verify', '--deep', '--strict', app]);
@@ -116,9 +147,10 @@ function macos() {
   }
 }
 
-const TARGETS = { linux: () => linux(), 'linux-arm64': () => linux('arm64'), windows, macos, 'windows-test': windowsTest };
+const TARGETS = { linux: () => linux(), 'linux-arm64': () => linux('arm64'), windows: onWindows ? windowsNative : windows, macos, 'windows-test': onWindows ? windowsTestNative : windowsTest };
 const asked = process.argv.slice(2);
-const list = asked.length ? asked : ['linux', 'windows', ...(process.platform === 'darwin' ? ['macos'] : [])];
+// Windows 上默认只打 Windows 的；Linux 的要 Docker，要打就写明
+const list = asked.length ? asked : onWindows ? ['windows'] : ['linux', 'windows', ...(process.platform === 'darwin' ? ['macos'] : [])];
 for (const t of list) if (!TARGETS[t]) throw new Error(`不认识的平台：${t}`);
 if (process.env.TAURI_SIGNING_PRIVATE_KEY_PATH && !signing) throw new Error('打更新包请用 TAURI_SIGNING_PRIVATE_KEY，值可以是私钥文件的路径');
 // 值是路径时换成内容：容器里看不到本机的文件
@@ -128,7 +160,7 @@ if (signing && existsSync(process.env.TAURI_SIGNING_PRIVATE_KEY)) process.env.TA
 if (existsSync('/opt/homebrew/opt/rustup/bin')) process.env.PATH = `/opt/homebrew/opt/rustup/bin:${process.env.PATH}`;
 mkdirSync(OUT, { recursive: true });
 step('构建界面');
-run('npm', ['run', 'build']);
+npm('run', 'build');
 const failed = [];
 for (const t of list) {
   const at = Date.now();

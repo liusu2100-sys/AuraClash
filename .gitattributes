@@ -1,0 +1,7 @@
+# 各系统拉下来都用 LF：安装包里的脚本、nftables 规则带 CRLF 会坏
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.ico binary
+*.icns binary
+*.jar binary

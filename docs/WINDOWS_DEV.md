@@ -28,7 +28,7 @@
 ```powershell
 git clone git@github.com:liusu2100-sys/AuraClash.git
 cd AuraClash
-git checkout main
+git checkout dev       # 只要基础版就用 main
 npm ci
 npm run core:build     # 生成 src-tauri/binaries/aura-core-x86_64-pc-windows-msvc.exe
 npm run tauri dev
@@ -83,7 +83,7 @@ node scripts/ui-e2e.mjs                         # 需要先在 1420 端口运行
 
 ## 发版
 
-安装包在本机打，不用 GitHub 的自动构建，见 [LOCAL_BUILD.md](LOCAL_BUILD.md)：
+安装包在本机打，不用 GitHub 的自动构建。Windows 上直接编译，不用 Docker，见 [LOCAL_BUILD.md](LOCAL_BUILD.md) 的“在 Windows 上”：
 
 ```sh
 npm run pack -- windows
