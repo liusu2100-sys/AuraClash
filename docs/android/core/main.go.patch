@@ -1,0 +1,32 @@
+--- a/core/main.go
++++ b/core/main.go
+@@ -32,6 +32,7 @@
+ 	testConfig   bool
+ 	printVersion bool
+ 	watchParent  bool
++	vpnSocket    string
+ )
+ 
+ func init() {
+@@ -42,6 +43,7 @@
+ 	flag.StringVar(&extCtlPipe, "ext-ctl-pipe", "", "覆盖 mihomo 控制器 Windows 命名管道地址")
+ 	flag.StringVar(&auraCtl, "aura-ctl", "", "AuraCore 扩展 API 监听地址（TCP）")
+ 	flag.StringVar(&secret, "secret", "", "API 鉴权密钥（两个 API 共用）")
++	flag.StringVar(&vpnSocket, "vpn-socket", "", "接收 VPN 通道的本机套接字（安卓）")
+ 	flag.BoolVar(&testConfig, "t", false, "仅校验配置后退出")
+ 	flag.BoolVar(&printVersion, "v", false, "打印版本")
+ 	flag.BoolVar(&watchParent, "watch-parent", false, "父进程退出时自动退出（由图形界面启动时使用）")
+@@ -120,6 +122,13 @@
+ 		}
+ 	}
+ 
++	if vpnSocket != "" {
++		if err := aura.ServeVPN(vpnSocket); err != nil {
++			log.Errorln("[Aura] VPN 套接字启动失败: %s", err.Error())
++			os.Exit(1)
++		}
++	}
++
+ 	sig := make(chan os.Signal, 1)
+ 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+ 	if watchParent {

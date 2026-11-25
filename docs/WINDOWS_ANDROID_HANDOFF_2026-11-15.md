@@ -154,6 +154,8 @@ Pop-Location
 
 ## Android 开发边界
 
+> 2026-11-25 起以 [安卓版开发方案](ANDROID_PLAN.md) 为准：内核改为独立进程，不再用 JNI 加载。
+
 先保留 React/Tauri 外壳，通过 Tauri 移动插件接入 Kotlin。第一阶段优先 ARM64 真机，先跑通 VPN 和 TCP/UDP/DNS，再做分应用代理及快捷磁贴。
 
 1. 增加继承 `VpnService` 的服务、`BIND_VPN_SERVICE` 声明、首次用户授权、前台通知和明确停止入口。
