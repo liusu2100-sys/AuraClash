@@ -164,7 +164,7 @@ def core_connected(ip, port):
     return any(l[3] not in ('SYN_SENT', 'SYN_RECEIVED') for l in lines if len(l) > 3)
 
 
-REMOTE = {'type': 'trojan', 'server': '1.1.1.1', 'port': 443, 'password': 'p', 'sni': 'cloudflare-dns.com'}
+REMOTE = {'type': 'trojan', 'server': '1.0.0.1', 'port': 443, 'password': 'p', 'sni': 'cloudflare-dns.com'}
 
 
 def arm_remote():
@@ -425,7 +425,7 @@ def _():
     arm_remote()
     call({'op': 'activate', 'policyVersion': version()})
     for _ in range(10):
-        assert not core_connected('1.1.1.1', 443), '连上了'
+        assert not core_connected('1.0.0.1', 443), '连上了'
         time.sleep(1)
     do('beginDisable', policyVersion=version())
     do('finishDisable', policyVersion=version(), restored=True)
@@ -545,10 +545,10 @@ def _():
     assert not tcp('1.1.1.1', 443)
     call({'op': 'activate', 'policyVersion': version()})
     try:
-        until(lambda: core_connected('1.1.1.1', 443), 60, '隔离内核连不上节点')
+        until(lambda: core_connected('1.0.0.1', 443), 60, '隔离内核连不上节点')
     except AssertionError as e:
         raise AssertionError(f'{e} {core_connected.seen} {sh(chr(34) + SERVICE + chr(34) + " dump", check=False)[-1500:]}')
-    assert not tcp('1.1.1.1', 443, ETH), '别的程序也能连节点'
+    assert not tcp('1.0.0.1', 443, ETH), '别的程序也能连节点'
     print('      普通用户：', ordinary_user())
     do('update', policyVersion=version(), change={'kind': 'suspend', 'reason': 'traffic'})
     assert not tcp('1.1.1.1', 443)
