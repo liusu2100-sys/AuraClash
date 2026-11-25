@@ -65,6 +65,12 @@ jobs:
         run: |
           (cd guard/service && cargo build --locked --release --features test-hooks --target-dir target/hooks)
           guard/service/tests/netns/run.sh guard/service/target/hooks/release/aura-isolation src-tauri/binaries/aura-core-x86_64-unknown-linux-gnu
+      - name: 隔离服务的系统测试（真实过滤平台、虚拟网卡、系统服务）
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          (cd guard/service && cargo build --locked --release --features test-hooks --target-dir target/hooks)
+          python guard/service/tests/windows/run.py guard/service/target/hooks/release/aura-isolation.exe src-tauri/binaries/aura-core-x86_64-pc-windows-msvc.exe
       - name: 客户端测试
         working-directory: src-tauri
         run: cargo test --locked

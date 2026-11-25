@@ -19,6 +19,8 @@ pub struct Layout {
     pub auto_route: bool,
     /// 内核自己找出口网卡。Linux 上出口由按用户的路由规则决定，不需要
     pub auto_detect: bool,
+    /// native：给虚拟网卡配 DNS（Windows），网卡没了就没了；disabled：内核不碰 DNS
+    pub dns_mode: &'static str,
 }
 
 pub fn build(nodes: &[Node], layout: &Layout) -> Value {
@@ -28,7 +30,7 @@ pub fn build(nodes: &[Node], layout: &Layout) -> Value {
         "enable": true, "stack": "gvisor", "mtu": layout.mtu, "auto-route": layout.auto_route,
         // 出口限制由系统规则负责。内核自带的 strict-route 在 Windows 上会给内核进程加最高权重的放行，反而盖过我们的限制
         "strict-route": false, "auto-redirect": false, "auto-detect-interface": layout.auto_detect,
-        "dns-mode": "disabled", "dns-hijack": ["any:53", "tcp://any:53"],
+        "dns-mode": layout.dns_mode, "dns-hijack": ["any:53", "tcp://any:53"],
     });
     let map = tun.as_object_mut().expect("tun 是对象");
     if let Some(device) = &layout.tun_device {
@@ -81,7 +83,7 @@ mod tests {
         validate(&json!({ "type": "trojan", "server": format!("8.8.8.{i}"), "port": 443, "password": "p", "sni": "a.example.com" }), i, Limits::default()).unwrap()
     }
     fn layout() -> Layout {
-        Layout { dns_listen: "127.77.0.1:53".into(), tun_device: Some("utun66".into()), tun_fd: Some(9), mtu: 1400, auto_route: false, auto_detect: true }
+        Layout { dns_listen: "127.77.0.1:53".into(), tun_device: Some("utun66".into()), tun_fd: Some(9), mtu: 1400, auto_route: false, auto_detect: true, dns_mode: "disabled" }
     }
 
     #[test]

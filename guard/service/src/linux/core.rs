@@ -2,6 +2,7 @@
 //! 查流量、换配置走只有 root 和这个用户能进的目录里的套接字。
 
 use super::{fail, run, tun, RUN_DIR};
+use crate::common::{http_request, parse_http};
 use aura_guard::platform::Outcome;
 use aura_guard::protocol::Code;
 use serde_json::Value;
@@ -262,51 +263,14 @@ impl Core {
     fn request(&self, method: &str, path: &str, body: &str, timeout: Duration) -> Result<(u16, Vec<u8>), String> {
         let mut s = UnixStream::connect(self.control()).map_err(|_| "连不上内核")?;
         s.set_read_timeout(Some(timeout)).and_then(|()| s.set_write_timeout(Some(timeout))).map_err(|_| "连不上内核")?;
-        write!(s, "{method} {path} HTTP/1.1\r\nHost: core\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).map_err(|_| "请求没发出去")?;
+        s.write_all(http_request(method, path, body).as_bytes()).map_err(|_| "请求没发出去")?;
         let mut raw = vec![];
         s.take(8 * 1024 * 1024).read_to_end(&mut raw).map_err(|_| "内核没有应答")?;
         parse_http(&raw).ok_or_else(|| "内核的应答无法识别".into())
     }
 }
 
-/// 内核是 HTTP/1.1，可能分块
-pub fn parse_http(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = std::str::from_utf8(&raw[..split]).ok()?;
-    let status = head.split_whitespace().nth(1)?.parse().ok()?;
-    let mut body = &raw[split + 4..];
-    if !head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-        return Some((status, body.to_vec()));
-    }
-    let mut out = vec![];
-    loop {
-        let end = body.windows(2).position(|w| w == b"\r\n")?;
-        let size = usize::from_str_radix(std::str::from_utf8(&body[..end]).ok()?.split(';').next()?.trim(), 16).ok()?;
-        body = &body[end + 2..];
-        if size == 0 {
-            return Some((status, out));
-        }
-        out.extend(body.get(..size)?);
-        body = body.get(size + 2..)?;
-    }
-}
-
 /// 内核要用到的外部命令在不在
 pub fn tools() -> bool {
     run::exists("nft") && run::exists("ip") && Path::new("/dev/net/tun").exists()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn http_replies() {
-        assert_eq!(parse_http(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"), Some((200, b"{}".to_vec())));
-        assert_eq!(parse_http(b"HTTP/1.1 204 No Content\r\n\r\n"), Some((204, vec![])));
-        assert_eq!(parse_http(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), Some((200, b"abcde".to_vec())));
-        for bad in [&b""[..], b"HTTP/1.1 200 OK\r\n", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nabc", b"nonsense\r\n\r\n"] {
-            assert_eq!(parse_http(bad), None);
-        }
-    }
 }

@@ -826,12 +826,15 @@ def _():
     eq(table(), None, '规则')
 
 
-@test('别人的记录（权限不对）不认，按损坏处理')
+@test('记录的内容没问题，但权限不对（别人能读写过）：不认，按损坏处理')
 def _():
+    enable()
     stop('service')
-    sh('rm -f /var/lib/aura-isolation/*; echo "{}" > /var/lib/aura-isolation/journal.json; chmod 644 /var/lib/aura-isolation/journal.json')
+    sh('chmod 644 /var/lib/aura-isolation/journal.json')
     start_service()
-    eq(status()['error']['code'], 'JOURNAL_CORRUPT', '应当按损坏处理')
+    s = status()
+    eq((s['error']['code'], s['phase']), ('JOURNAL_CORRUPT', 'blocked'), '应当按损坏处理')
+    assert not direct_ok()
     ns('host', [SERVICE, 'recover'], check=False)
     until(direct_ok, 5, '没有恢复')
 

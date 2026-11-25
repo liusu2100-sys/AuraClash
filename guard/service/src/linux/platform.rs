@@ -97,7 +97,7 @@ impl Platform for Linux {
     }
     fn layout(&self) -> Layout {
         // IPv4 和 IPv6 的 DNS 都会转过来，所以监听所有地址，外面的由 input 规则挡掉
-        Layout { dns_listen: format!("[::]:{DNS_PORT}"), tun_device: Some(TUN.into()), tun_fd: Some(TUN_FD), mtu: tun::MTU, auto_route: false, auto_detect: false }
+        Layout { dns_listen: format!("[::]:{DNS_PORT}"), tun_device: Some(TUN.into()), tun_fd: Some(TUN_FD), mtu: tun::MTU, auto_route: false, auto_detect: false, dns_mode: "disabled" }
     }
     fn clock(&self) -> Clock {
         let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);

@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""Windows 隔离服务的系统测试：真实的过滤平台、虚拟网卡、路由和隔离内核。要管理员，会短暂断网，只在一次性的测试机上跑。
+
+用法：run.py <aura-isolation.exe（带 test-hooks）> <aura-core.exe>
+节点是另一个内核进程，挂在本机网卡的一个额外地址上，出网绑定物理网卡；被隔离的是这台机器上别的所有程序。
+"""
+import ctypes, json, os, re, shutil, socket, subprocess, sys, threading, time, uuid
+
+sys.stdout.reconfigure(encoding='utf-8')
+SRC_SERVICE, SRC_CORE = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+WORK = r'C:\iso-test'
+SERVICE, CORE, NODE_EXE = WORK + r'\aura-isolation.exe', WORK + r'\aura-core.exe', WORK + r'\ss-node.exe'
+PIPE = r'\\.\pipe\aura-isolation'
+DATA = os.environ['ProgramData'] + r'\AuraClash Isolation'
+PROGRAM = os.environ['ProgramFiles'] + r'\AuraClash Isolation'
+NODE, SITE = '45.76.10.10', '93.184.216.34'
+ok_count, failures = 0, []
+
+
+def sh(cmd, check=True, timeout=60):
+    r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, timeout=timeout)
+    out = r.stdout.decode('utf-8', 'replace') + r.stderr.decode('utf-8', 'replace')
+    if check and r.returncode:
+        raise AssertionError(f'{cmd}\n{out}')
+    return out
+
+
+def ps(script, **kw):
+    return sh(['powershell', '-NoProfile', '-Command', script], **kw).strip()
+
+
+def test(name):
+    def wrap(fn):
+        global ok_count
+        t = time.time()
+        try:
+            detail = fn()
+            ok_count += 1
+            print(f'  ✓ {name}{"  —— " + str(detail) if detail else ""}', flush=True)
+        except Exception as e:
+            failures.append(name)
+            print(f'  ✗ {name}\n      {e}  ({time.time() - t:.1f}s)', flush=True)
+    return wrap
+
+
+def until(fn, seconds, what):
+    end, last = time.time() + seconds, None
+    while time.time() < end:
+        try:
+            v = fn()
+            if v:
+                return v
+        except Exception as e:
+            last = e
+        time.sleep(0.2)
+    raise AssertionError(f'{what}（等了 {seconds} 秒{"：" + str(last) if last else ""}）')
+
+
+def eq(a, b, msg=''):
+    if a != b:
+        raise AssertionError(f'{msg}：实际 {a!r}，期望 {b!r}')
+
+
+procs = {}
+
+
+def start_service():
+    env = {**os.environ, 'AURA_ISOLATION_TEST_CORE': CORE, 'AURA_ISOLATION_TEST_PERMIT': NODE_EXE}
+    procs['service'] = subprocess.Popen([SERVICE, 'console'], env=env, stdout=open(WORK + r'\service.log', 'ab'), stderr=subprocess.STDOUT)
+    until(lambda: call({'op': 'status'})['ok'], 20, '服务没有应答')
+
+
+def stop(name):
+    p = procs.pop(name, None)
+    if p:
+        p.kill()
+        p.wait(10)
+
+
+def call(action):
+    for _ in range(40):
+        try:
+            f = open(PIPE, 'r+b', buffering=0)
+            break
+        except OSError as e:
+            if e.winerror == 231 if hasattr(e, 'winerror') else False:
+                time.sleep(0.1)
+                continue
+            raise
+    with f:
+        f.write(json.dumps({'version': 1, 'operationId': uuid.uuid4().hex, 'action': action}).encode() + b'\n')
+        buf = b''
+        while not buf.endswith(b'\n'):
+            d = f.read(65536)
+            if not d:
+                raise RuntimeError('服务没有应答')
+            buf += d
+    return json.loads(buf)
+
+
+def do(op, **kw):
+    r = call({'op': op, **kw})
+    if not r['ok']:
+        raise AssertionError(f'{op} 失败：{r["error"]}')
+    return r
+
+
+def status():
+    return call({'op': 'status'})['status']
+
+
+def version():
+    return status()['policyVersion']
+
+
+def node():
+    return {'type': 'ss', 'server': NODE, 'port': 8388, 'cipher': 'aes-256-gcm', 'password': 'e2e-ss-password', 'udp': True}
+
+
+def arm(ports=(3389,)):
+    plan = do('prepare', nodes=[node()], lan={'ports': list(ports)})['plan']
+    do('arm', planId=plan['planId'], policyVersion=plan['policyVersion'], consent=True)
+
+
+def enable():
+    arm()
+    do('activate', policyVersion=version())
+    until(lambda: status()['proxyProbe'] == 'ok', 60, '代理没有通')
+
+
+def filters():
+    return int(sh([SERVICE, 'filters']).strip())
+
+
+def curl(url, *extra, t=8):
+    r = subprocess.run(['curl.exe', '-s', '-o', 'NUL', '-w', '%{http_code}', '--max-time', str(t), *extra, url], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def tcp(ip, port, source=None, t=4):
+    try:
+        s = socket.create_connection((ip, port), t, source_address=(source, 0) if source else None)
+        s.close()
+        return True
+    except OSError:
+        return False
+
+
+def online():
+    return curl('https://www.cloudflare.com/cdn-cgi/trace') == '200'
+
+
+def tun():
+    return 'AuraIsolation' in ps("(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue).Name -join ','", check=False)
+
+
+def core_pids():
+    return ps(f"(Get-Process aura-core -ErrorAction SilentlyContinue).Id -join ','", check=False)
+
+
+# —— 抓包：物理网卡上有没有发往标记端口的包 ——
+class Capture:
+    def __enter__(self):
+        sh('pktmon stop', check=False)
+        sh('pktmon filter remove', check=False)
+        sh('pktmon filter add leak -p 9999')
+        if os.path.exists(WORK + r'\cap.etl'):
+            os.remove(WORK + r'\cap.etl')
+        sh(rf'pktmon start --capture --comp nics --pkt-size 96 -f {WORK}\cap.etl')
+        return self
+
+    def __exit__(self, *a):
+        sh('pktmon stop', check=False)
+        sh(rf'pktmon etl2txt {WORK}\cap.etl -o {WORK}\cap.txt', check=False)
+        sh('pktmon filter remove', check=False)
+        text = open(WORK + r'\cap.txt', encoding='utf-8', errors='replace').read() if os.path.exists(WORK + r'\cap.txt') else ''
+        # 虚拟网卡上的包不算，它是要进隔离内核的：只看源地址是物理网卡地址的
+        self.leaks = [l for l in text.splitlines() if '9999' in l and (ETH + '.' in l or '2606' in l)]
+
+
+class Noise:
+    def __enter__(self):
+        self.stop = False
+        def run():
+            socks = []
+            for source in (None, ETH):
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                if source:
+                    s.bind((source, 0))
+                s.setblocking(False)
+                socks.append(s)
+            while not self.stop:
+                for s in socks:
+                    for ip in (SITE, '1.1.1.1', GATEWAY):
+                        try:
+                            s.sendto(b'leak', (ip, 9999))
+                        except OSError:
+                            pass
+                time.sleep(0.002)
+        self.t = threading.Thread(target=run, daemon=True)
+        self.t.start()
+        return self
+
+    def __exit__(self, *a):
+        self.stop = True
+        self.t.join(3)
+
+
+# —— 准备 ——
+assert ctypes.windll.shell32.IsUserAnAdmin(), '要管理员身份'
+shutil.rmtree(WORK, ignore_errors=True)
+os.makedirs(WORK)
+shutil.copy(SRC_SERVICE, SERVICE)
+shutil.copy(SRC_CORE, CORE)
+shutil.copy(SRC_CORE, NODE_EXE)
+
+
+def emergency():
+    """不管测到哪一步，到点都恢复网络"""
+    time.sleep(1200)
+    subprocess.run([SERVICE, 'recover'], capture_output=True)
+    print('超时，已强制恢复网络', flush=True)
+    os._exit(3)
+
+
+threading.Thread(target=emergency, daemon=True).start()
+route = json.loads(ps("Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object RouteMetric | Select-Object -First 1 InterfaceAlias,InterfaceIndex,NextHop | ConvertTo-Json"))
+IFACE, GATEWAY = route['InterfaceAlias'], route['NextHop']
+ETH = ps(f"(Get-NetIPAddress -InterfaceIndex {route['InterfaceIndex']} -AddressFamily IPv4)[0].IPAddress")
+print(f'网卡 {IFACE}，地址 {ETH}，网关 {GATEWAY}', flush=True)
+sh(f'netsh interface ipv4 set interface interface="{IFACE}" dhcpstaticipcoexistence=enabled', check=False)
+sh(f'netsh interface ipv4 add address "{IFACE}" {NODE} 255.255.255.255', check=False)
+until(lambda: NODE in ps(f"(Get-NetIPAddress -AddressFamily IPv4).IPAddress -join ','"), 20, '节点地址没加上')
+os.makedirs(WORK + r'\node')
+with open(WORK + r'\node\config.yaml', 'w') as f:
+    f.write(f'mode: rule\nlog-level: error\nipv6: false\ninterface-name: {json.dumps(IFACE)}\ndns: {{enable: true, ipv6: false, nameserver: ["https://1.1.1.1/dns-query"], default-nameserver: [1.1.1.1]}}\n'
+            f'listeners:\n  - {{name: n, type: shadowsocks, listen: {NODE}, port: 8388, cipher: aes-256-gcm, password: e2e-ss-password, udp: true}}\nrules:\n  - MATCH,DIRECT\n')
+procs['node'] = subprocess.Popen([NODE_EXE, '-d', WORK + r'\node', '-f', WORK + r'\node\config.yaml'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+until(lambda: tcp(NODE, 8388), 20, '节点没有起来')
+start_service()
+
+print('=== 平时', flush=True)
+
+
+@test('没开隔离：网络正常，没有过滤器')
+def _():
+    assert online()
+    s = status()
+    eq((s['supported'], s['phase'], s['guard'], s['authorized']), (True, 'idle', 'off', True), '状态')
+    eq(filters(), 0, '过滤器')
+
+
+@test('抓包看得到直连')
+def _():
+    with Capture() as c, Noise():
+        time.sleep(2)
+    assert c.leaks, '抓包没看到'
+
+
+@test('数据目录只有系统和管理员能进')
+def _():
+    out = sh(f'icacls "{DATA}"')
+    assert 'SYSTEM:(OI)(CI)(F)' in out and 'Administrators:(OI)(CI)(F)' in out, out
+    assert not re.search(r'(Users|Everyone|Authenticated)', out), out
+
+
+print('=== 阻断', flush=True)
+
+
+@test('装上规则后公网全断，本机回环照常')
+def _():
+    arm()
+    s = status()
+    eq((s['phase'], s['guard']), ('blocked', 'confirmed'), '状态')
+    with Capture() as c, Noise():
+        assert not tcp('1.1.1.1', 443) and not tcp(SITE, 80) and curl('https://www.cloudflare.com/', t=4) is None
+        assert not tcp('1.1.1.1', 443, ETH), '绑定网卡也不该通'
+        time.sleep(1)
+    assert not c.leaks, f'泄漏 {c.leaks[:2]}'
+    srv = socket.create_server(('127.0.0.1', 0))
+    assert tcp('127.0.0.1', srv.getsockname()[1]), '回环不通'
+    return f'{filters()} 条过滤器'
+
+
+print('=== 开启', flush=True)
+
+
+@test('启动后公网经节点，绑定物理网卡也出不去')
+def _():
+    with Capture() as c, Noise():
+        do('activate', policyVersion=version())
+        until(lambda: status()['proxyProbe'] == 'ok', 60, '代理没有通')
+        until(online, 20, '网站打不开')
+        assert not tcp('1.1.1.1', 443, ETH), '绑定物理网卡也不该通'
+        time.sleep(1)
+    assert not c.leaks, f'泄漏 {len(c.leaks)} 个，例如 {c.leaks[:2]}'
+    s = status()
+    eq((s['phase'], s['guard'], s['capture']), ('active', 'confirmed', 'ready'), '状态')
+    assert tun(), '没有虚拟网卡'
+
+
+@test('域名解析走隔离内核')
+def _():
+    out = ps('Clear-DnsClientCache; (Resolve-DnsName www.example.com -Type A -ErrorAction Stop | Select-Object -First 1).Name')
+    assert 'example' in out, out
+    # 直接问网关、绑定物理网卡问公网 DNS，都问不到
+    for server in (GATEWAY, '8.8.8.8'):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind((ETH, 0))
+        s.settimeout(2)
+        q = b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01'
+        try:
+            s.sendto(q, (server, 53))
+            s.recv(500)
+            raise AssertionError(f'{server} 答了')
+        except OSError:
+            pass
+
+
+@test('流量计得到')
+def _():
+    before = status()['usage']['down']
+    curl('https://speed.cloudflare.com/__down?bytes=3000000', t=30)
+    until(lambda: status()['usage']['down'] > before + 2_500_000, 15, '没计到')
+
+
+@test('开启请求处理完以后，隔离内核一直是同一个进程')
+def _():
+    a = core_pids()
+    time.sleep(4)
+    eq(core_pids(), a, '内核换过')
+    assert not status().get('error')
+
+
+print('=== 出故障', flush=True)
+
+
+@test('隔离内核被杀：先收紧，再自动恢复，没有泄漏')
+def _():
+    with Capture() as c, Noise():
+        ps('Stop-Process -Name aura-core -Force')
+        until(lambda: status()['phase'] == 'blocked', 10, '没有收紧')
+        assert not tcp('1.1.1.1', 443, ETH)
+        until(lambda: status()['phase'] == 'active', 60, '没有恢复')
+    assert not c.leaks, f'泄漏 {len(c.leaks)} 个'
+    until(online, 20, '恢复后打不开')
+
+
+@test('有人删掉一条阻断：马上发现并补回')
+def _():
+    n = filters()
+    sh([SERVICE, 'sabotage'])
+    until(lambda: filters() >= n - 40 and status()['phase'] in ('blocked', 'active') and status()['guard'] == 'confirmed', 5, '没有发现')
+    until(lambda: status()['phase'] == 'active', 75, '没有恢复')
+    eq(filters(), n, '过滤器条数')
+
+
+@test('服务被强杀：阻断还在，内核跟着退出；重启后自动恢复')
+def _():
+    with Capture() as c, Noise():
+        stop('service')
+        time.sleep(2)
+        eq(core_pids(), '', '内核没有跟着退出')
+        assert not tcp('1.1.1.1', 443) and not tcp('1.1.1.1', 443, ETH)
+        start_service()
+        until(lambda: status()['phase'] == 'active', 75, '没有恢复')
+    assert not c.leaks, f'泄漏 {len(c.leaks)} 个'
+    until(online, 20, '恢复后打不开')
+
+
+@test('暂停：停代理、保持阻断；恢复后自动好')
+def _():
+    with Capture() as c, Noise():
+        do('update', policyVersion=version(), change={'kind': 'suspend', 'reason': 'traffic'})
+        assert not tcp('1.1.1.1', 443) and not tcp('1.1.1.1', 443, ETH)
+        do('update', policyVersion=version(), change={'kind': 'resume'})
+        until(online, 40, '没有恢复')
+    assert not c.leaks, f'泄漏 {len(c.leaks)} 个'
+
+
+print('=== 关闭', flush=True)
+
+
+@test('关闭分两步，第二步才放开；什么都不留')
+def _():
+    do('beginDisable', policyVersion=version())
+    assert not tcp('1.1.1.1', 443)
+    eq(call({'op': 'finishDisable', 'policyVersion': version(), 'restored': False})['error']['code'], 'RESTORE_UNCONFIRMED', '没恢复不放开')
+    do('finishDisable', policyVersion=version(), restored=True)
+    eq(filters(), 0, '过滤器')
+    assert not tun() and not os.path.exists(DATA + r'\journal.json') and core_pids() == ''
+    until(online, 20, '网络没有恢复')
+
+
+@test('反复开关 3 次都干净')
+def _():
+    for _ in range(3):
+        enable()
+        do('beginDisable', policyVersion=version())
+        do('finishDisable', policyVersion=version(), restored=True)
+        eq(filters(), 0, '过滤器')
+    until(online, 20, '网络没有恢复')
+
+
+@test('服务死掉时，管理员离线恢复')
+def _():
+    arm()
+    stop('service')
+    assert not tcp('1.1.1.1', 443)
+    assert '已恢复普通网络' in sh([SERVICE, 'recover'])
+    eq(filters(), 0, '过滤器')
+    until(online, 20, '网络没有恢复')
+
+
+@test('记录损坏：保持阻断，管理员能恢复')
+def _():
+    start_service()
+    arm()
+    stop('service')
+    with open(DATA + r'\journal.json', 'w') as f:
+        f.write('{"broken')
+    start_service()
+    s = status()
+    eq((s['error']['code'], s['phase']), ('JOURNAL_CORRUPT', 'blocked'), '状态')
+    assert not tcp('1.1.1.1', 443)
+    sh([SERVICE, 'recover'], check=False)
+    eq(filters(), 0, '过滤器')
+    until(online, 20, '网络没有恢复')
+    stop('service')
+
+
+print('=== 安装', flush=True)
+
+
+@test('装成系统服务：自动启动、文件受保护；卸载时先恢复网络')
+def _():
+    shutil.rmtree(DATA, ignore_errors=True)
+    sid = ps('[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value')
+    print('     ', sh([SERVICE, 'install', '--client', sys.executable, '--user', sid, '--core', CORE]).strip())
+    out = sh('sc query AuraIsolation') + sh('sc qc AuraIsolation')
+    assert 'RUNNING' in out and 'AUTO_START' in out and 'LocalSystem' in out and 'BFE' in out, out
+    acl = sh(f'icacls "{PROGRAM}"')
+    assert not re.search(r'(Users|Everyone|Authenticated Users)[^\n]*\((F|M|W)', acl), acl
+    allowed = json.load(open(DATA + r'\allowed.json'))
+    assert sid in allowed['users'] and len(allowed['programs']) == 1, allowed
+    until(lambda: call({'op': 'status'})['status']['supported'], 20, '服务没有应答')
+    # 用假的公网节点装阻断，看卸载会不会先恢复
+    plan = do('prepare', nodes=[{'type': 'trojan', 'server': '8.8.8.8', 'port': 443, 'password': 'p', 'sni': 'node.example.com'}], lan={'ports': []})['plan']
+    do('arm', planId=plan['planId'], policyVersion=plan['policyVersion'], consent=True)
+    assert not tcp('1.1.1.1', 443)
+    sh('net stop AuraIsolation')
+    assert not tcp('1.1.1.1', 443), '停服务不该放开'
+    sh('net start AuraIsolation')
+    until(lambda: status()['guard'] == 'confirmed', 20, '重启后没确认')
+    sh([SERVICE, 'uninstall'])
+    eq(filters(), 0, '过滤器')
+    until(online, 20, '网络没有恢复')
+    assert 'AuraIsolation' not in sh('sc query AuraIsolation', check=False).split('FAILED')[0] or '1060' in sh('sc query AuraIsolation', check=False)
+    assert not os.path.exists(DATA) and not os.path.exists(PROGRAM), '文件没删干净'
+
+
+subprocess.run([SERVICE, 'recover'], capture_output=True)
+for n in list(procs):
+    stop(n)
+sh(f'netsh interface ipv4 delete address "{IFACE}" {NODE}', check=False)
+print(f'\n总计 {ok_count + len(failures)}，通过 {ok_count}，失败 {len(failures)}')
+for f in failures:
+    print('  ✗', f)
+if failures:
+    for f in (WORK + r'\service.log', DATA + r'\core.log'):
+        if os.path.exists(f):
+            print('---', f)
+            print(open(f, encoding='utf-8', errors='replace').read()[-2000:])
+sys.exit(1 if failures else 0)

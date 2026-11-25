@@ -1,0 +1,40 @@
+name: Windows 隔离服务测试
+
+# 推送 test-win/ 开头的分支时，只编译内核和隔离服务、跑 Windows 的系统测试，几分钟出结果
+on:
+  push:
+    branches: ['test-win/**']
+
+concurrency:
+  group: test-win-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: guard/service
+      - name: 构建内核
+        working-directory: core
+        shell: bash
+        run: CGO_ENABLED=0 go build -trimpath -tags with_gvisor -o ../aura-core.exe .
+      - name: 单元测试
+        working-directory: guard/service
+        run: cargo test --locked
+      - name: 系统测试
+        shell: bash
+        run: |
+          (cd guard/service && cargo build --locked --release --features test-hooks --target-dir target/hooks)
+          python guard/service/tests/windows/run.py guard/service/target/hooks/release/aura-isolation.exe aura-core.exe

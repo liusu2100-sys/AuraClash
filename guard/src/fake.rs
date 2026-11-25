@@ -214,7 +214,7 @@ impl Platform for Fake {
         Coverage::default()
     }
     fn layout(&self) -> Layout {
-        Layout { dns_listen: "127.77.0.1:53".into(), tun_device: Some("utun66".into()), tun_fd: None, mtu: 1400, auto_route: false, auto_detect: true }
+        Layout { dns_listen: "127.77.0.1:53".into(), tun_device: Some("utun66".into()), tun_fd: None, mtu: 1400, auto_route: false, auto_detect: true, dns_mode: "disabled" }
     }
     fn clock(&self) -> Clock {
         let w = self.world();
