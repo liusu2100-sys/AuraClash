@@ -1,7 +1,7 @@
 //! 现在的网络：物理网卡、直连的私有网段、容器网桥，以及会和隔离冲突的东西。
 //! 每秒都要看，所以直接读 /proc 和 /sys，不调用外部命令。
 
-use super::TUN;
+use super::{run, TUN};
 use aura_guard::policy::{Network, Prefix, Uplink};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CStr;
@@ -38,9 +38,18 @@ pub fn bridges() -> Vec<String> {
         .collect()
 }
 
-/// 网桥上的口：只认 veth 和虚拟机的 tap，它们没有 DEVTYPE。别的（物理网卡、VLAN、bond、隧道）都当成能出去的
+fn typed(name: &str) -> bool {
+    sys(name, "uevent").unwrap_or_default().contains("DEVTYPE=")
+}
+
+/// 叠在别的网卡上面（macvlan、ipvlan、VLAN、bond）。veth 的对端不算
+fn stacked(name: &str) -> bool {
+    fs::read_dir(format!("{SYS}/{name}")).is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("lower_")))
+}
+
+/// 网桥上的口：只认 veth 和虚拟机的 tap。别的（物理网卡、VLAN、bond、macvlan、隧道）都当成能出去的
 fn is_local_port(name: &str) -> bool {
-    if has(name, "device") || sys(name, "uevent").unwrap_or_default().contains("DEVTYPE=") {
+    if has(name, "device") || typed(name) || stacked(name) {
         return false;
     }
     // veth 的 iflink 指向对端，tap 有 tun_flags
@@ -168,11 +177,16 @@ fn other_core(core_user: u32) -> bool {
 /// 不兼容的网络：绕过 netfilter 输出钩子，或者另一套隔离
 pub fn conflict() -> Option<String> {
     for name in links() {
-        let kind = sys(&name, "uevent").unwrap_or_default();
-        for bad in ["macvlan", "ipvlan", "macvtap", "ipvtap"] {
-            if kind.contains(&format!("DEVTYPE={bad}")) {
-                return Some(format!("{bad} 网卡 {name}"));
-            }
+        // macvlan、ipvlan 没有 DEVTYPE，只能从“叠在别的网卡上面”认出来
+        if stacked(&name) && !typed(&name) && !has(&name, "bonding") {
+            return Some(format!("macvlan 或 ipvlan 网卡 {name}"));
+        }
+    }
+    // 放进容器里的看不到，问 Docker。它们的流量不经过本机的输出和转发钩子
+    if Path::new("/run/docker.sock").exists() && run::exists("docker") {
+        let drivers = run::check("docker", &["--host", "unix:///run/docker.sock", "network", "ls", "--format", "{{.Driver}}"], None).unwrap_or_default();
+        if String::from_utf8_lossy(&drivers).lines().any(|d| matches!(d.trim(), "macvlan" | "ipvlan")) {
+            return Some("Docker 的 macvlan 或 ipvlan 网络".into());
         }
     }
     None

@@ -132,8 +132,9 @@ fn names(list: &[String]) -> Option<String> {
     Some(format!("{{ {} }}", quoted.join(", ")))
 }
 
-/// 开机时服务还没起来之前用的静态规则，只留回环。记录在、规则不在时先装上它
-pub const BOOT: &str = include_str!("../linux/sealed.nft");
+/// 开机时服务还没起来之前用的静态规则，只留回环。这里只用来核对它和程序里的一致
+#[cfg(test)]
+const BOOT: &str = include_str!("../linux/sealed.nft");
 
 /// 把 `nft -j list table` 的结果整理成可以比较的样子：去掉句柄和版本，表名统一。
 /// 表带着 dormant 标记就是没生效，返回 None。

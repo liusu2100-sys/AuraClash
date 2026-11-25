@@ -714,8 +714,13 @@ def _():
     assert curl(f'http://{SITE}/', 'ctr') is None, '暂停时容器还能上网'
     sniff.clean()
     # 网桥接上了能出去的网卡，就不再当成本机网桥
-    ns('host', 'ip link add dum0 type dummy && ip link set dum0 master br-t up')
-    until(lambda: 'br-t' not in (table() or 'br-t'), 10, '接了外部网卡的网桥还在放行')
+    ns('host', 'ip link add dum0 type dummy && ip link set dum0 up')
+    for make in ('ip link set dum0 master br-t', 'ip link add mv9 link dum0 type macvlan && ip link set mv9 master br-t up', 'ip link add link dum0 name dum0.5 type vlan id 5 && ip link set dum0.5 master br-t up'):
+        if subprocess.run(['ip', 'netns', 'exec', 'host', 'bash', '-c', make], capture_output=True).returncode:
+            continue
+        until(lambda: 'br-t' not in (table() or 'br-t'), 10, f'接了外部网卡的网桥还在放行（{make}）')
+        ns('host', 'ip link set dum0 nomaster; ip link del mv9 2>/dev/null; ip link del dum0.5 2>/dev/null; true')
+        until(lambda: 'br-t' in (table() or ''), 10, '网桥没有恢复')
     ns('host', 'ip link del dum0; ip link del br-t; nft delete table ip testnat')
     sh('ip netns del ctr')
     do('update', policyVersion=version(), change={'kind': 'resume'})
