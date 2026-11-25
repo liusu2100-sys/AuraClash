@@ -4,6 +4,7 @@ import { useApp } from '../store/app';
 import { useProtection, protectionPhases as phases } from '../lib/protection';
 import { useGuard } from '../lib/guard';
 import { Badge, Button, Switch } from '../components/ui';
+import { IsolationPanel } from '../components/isolation/panel';
 
 export function Safety() {
   const backend = useApp(s => s.backend);
@@ -95,6 +96,7 @@ export function Safety() {
       </div>
       {service.error && <p role="alert" className="mt-3 break-words text-xs leading-5 text-bad">{service.error}</p>}
     </section>
+    <IsolationPanel />
     {error && <div role="alert" className="mt-4 flex items-start gap-2 rounded-md border border-bad/30 bg-bad-soft p-3 text-xs leading-5 text-bad"><AlertTriangle className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 break-words">{error}</span></div>}
   </div>;
 }

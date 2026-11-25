@@ -13,6 +13,9 @@ import { dialerChain, mainGroup, orderedGroups, PROTOCOL_LABEL, proxyRouteKey, r
 import { useExitIp } from '../lib/useExitIp';
 import type { ProxyMode } from '../lib/types';
 import { ExpiryBanner } from '../components/Notices';
+import { AccountOnboarding } from '../components/account/onboarding';
+import { TrafficBanner } from '../components/account/traffic';
+import { IsolationBanner } from '../components/isolation/banner';
 import { UpdateBanner } from '../components/AppUpdate';
 import { ProtectionSummary } from '../components/ProtectionSummary';
 
@@ -418,6 +421,9 @@ export function Dashboard() {
     <div className="grid grid-cols-12 gap-4">
       <UpdateBanner className="col-span-12" />
       <ExpiryBanner className="col-span-12" />
+      <IsolationBanner className="col-span-12" />
+      <TrafficBanner className="col-span-12" />
+      <AccountOnboarding className="col-span-12" />
       <ProxyConnectionPanel />
       <ProtectionSummary />
       <ExitCard />

@@ -70,6 +70,7 @@ pub struct CoreStatus {
 pub struct AppState {
     pub guard: crate::guard::GuardRuntime,
     pub protection: crate::protection::ProtectionRuntime,
+    pub isolation: crate::isolation::IsolationRuntime,
     pub connection: crate::connection::ConnectionRuntime,
     pub dirs: Dirs,
     pub settings: Mutex<Settings>,
@@ -121,6 +122,7 @@ impl AppState {
         AppState {
             guard: crate::guard::GuardRuntime::default(),
             protection,
+            isolation: crate::isolation::IsolationRuntime::load(&dirs.root),
             connection: crate::connection::ConnectionRuntime::default(),
             dirs,
             settings: Mutex::new(s),

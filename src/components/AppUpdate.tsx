@@ -5,6 +5,7 @@ import { useApp } from '../store/app';
 import { shouldRemind, useUpdate } from '../store/update';
 import { Button, cn, Dialog } from './ui';
 import { formatBytes } from '../lib/format';
+import { openExternal } from '../lib/external';
 
 const formatDate = (unix?: number | null) =>
   unix ? new Date(unix * 1000).toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
@@ -13,10 +14,6 @@ const formatDate = (unix?: number | null) =>
 export function useUpdateBadge(): boolean {
   const autoRemind = useApp((s) => !!s.settings?.autoCheckUpdate);
   return useUpdate((s) => shouldRemind(s.update, s.snoozed, s.skipped, autoRemind));
-}
-
-function openExternal(url?: string | null) {
-  if (url) window.open(url, '_blank');
 }
 
 /** 概览顶部的更新提醒 */
@@ -63,7 +60,7 @@ export function UpdateDialog() {
       footer={
         <>
           {(phase === 'failed' || forced) && update.downloadPage && (
-            <Button variant="ghost" icon={<ExternalLink className="size-3.5" />} onClick={() => openExternal(update.downloadPage)}>
+            <Button variant="ghost" icon={<ExternalLink className="size-3.5" />} onClick={() => void openExternal(update.downloadPage)}>
               去网页下载
             </Button>
           )}

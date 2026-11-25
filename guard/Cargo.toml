@@ -1,0 +1,27 @@
+[package]
+name = "aura-guard-engine"
+version = "0.1.0"
+description = "AuraClash 严格隔离：平台无关的事务引擎、节点校验和客户端协议"
+license = "GPL-3.0-only"
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "aura_guard"
+
+[features]
+# 内存里的假平台：给故障测试和客户端的隔离实测用，不碰真实系统
+fake = []
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+
+[[test]]
+name = "faults"
+required-features = ["fake"]
+
+[[bin]]
+name = "fake_service"
+required-features = ["fake"]

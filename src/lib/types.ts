@@ -23,6 +23,44 @@ export interface ProtectionStatus {
   error: string | null;
 }
 
+/** 严格隔离：由系统服务强制全机公网只走所选节点 */
+export interface IsolationStatus {
+  available: boolean;
+  reason: string | null;
+  enabled: boolean;
+  /** 上次知道是开着的，现在联系不上服务 */
+  unknown: boolean;
+  otherOwner: boolean;
+  /** 服务在，但当前用户还没有得到管理员授权 */
+  needsAuthorization: boolean;
+  /** 服务还没装，可以请管理员安装 */
+  installable: boolean;
+  phase: 'idle' | 'arming' | 'blocked' | 'activating' | 'active' | 'disabling' | 'removing';
+  guard: 'off' | 'confirmed' | 'unconfirmed';
+  capture: 'off' | 'ready' | 'broken';
+  proxy: 'unknown' | 'ok' | 'failed';
+  uptimeSeconds: number;
+  nodes: string[];
+  lanPorts: number[];
+  notAfter: number | null;
+  suspended: 'traffic' | 'expired' | 'outdated' | null;
+  suspendReason: string | null;
+  running: { op: string; label: string; elapsedSeconds: number } | null;
+  last: { op: string; ok: boolean; ms: number; steps: { label: string; ms: number }[] } | null;
+  error: string | null;
+  usageUp: number;
+  usageDown: number;
+  /** 这些能力在这台电脑的系统上验收过没有 */
+  coverage: { runtime: boolean; boot: boolean; networkChange: boolean; sleep: boolean };
+  maxNodes: number;
+  defaultLanPorts: number[];
+}
+export interface IsolationCandidate {
+  name: string;
+  ok: boolean;
+  reason: string | null;
+}
+
 export interface DelayHistory {
   time: string;
   delay: number;
@@ -283,8 +321,8 @@ export interface Profile {
   managed?: boolean;
 }
 
-/** 面板上报授权：'' 未选择 / denied 拒绝 / basic 基础 / full 含主域名 */
-export type PanelConsent = '' | 'denied' | 'basic' | 'full';
+/** 面板上报授权：'' 未选择 / denied 拒绝 / total 仅流量合计（只有账号订阅能选）/ basic 基础 / full 含主域名 */
+export type PanelConsent = '' | 'denied' | 'total' | 'basic' | 'full';
 
 export interface PanelNotice {
   id: string;
@@ -336,7 +374,42 @@ export interface AccountMe {
   /** notices：网页公告页，旧后台没有 */
   links: { member: string; shop: string; notices?: string };
   notices: PanelNotice[];
+  /** 后台支持的功能，旧后台为空 */
+  features?: string[];
 }
+
+export type TrafficState = 'off' | 'ok' | 'near' | 'over';
+
+export interface TrafficPeriod {
+  used: number;
+  /** 0 表示不限 */
+  limit: number;
+  resetAt: number;
+  state: TrafficState;
+}
+
+/** 账号的流量用量和限额：所有设备合计，已加上本机还没上报的部分 */
+export interface AccountTraffic {
+  /** 后台开了流量保护，账号订阅至少上报流量合计 */
+  enabled: boolean;
+  /** notice 只提醒 / pause 暂停到下一个周期 */
+  action: 'notice' | 'pause' | string;
+  state: TrafficState;
+  paused: boolean;
+  resumeAt?: number | null;
+  /** 管理员临时放行到什么时候 */
+  passUntil?: number | null;
+  day: TrafficPeriod;
+  month: TrafficPeriod;
+}
+
+export interface AccountResult {
+  status: AccountStatus;
+  message: string;
+}
+
+/** 网页里需要登录的页面 */
+export type WebTarget = 'member' | 'shop' | 'ticket';
 
 export interface AccountDevice {
   id: string;
@@ -344,6 +417,26 @@ export interface AccountDevice {
   status: string;
   createdAt: number;
   lastSeenAt: number;
+  /** 以下旧后台没有 */
+  name?: string;
+  os?: string;
+  app?: string;
+  /** 本月上报的流量 */
+  monthBytes?: number;
+}
+
+/** 发给其他客户端用的设备链接，名额满时可以选一条让给本机 */
+export interface AccountLink {
+  id: string;
+  name: string;
+  device: string;
+  lastSeenAt?: number | null;
+  used: boolean;
+}
+
+export interface AccountDevices {
+  devices: AccountDevice[];
+  links?: AccountLink[];
 }
 
 /** 账号状态。不含令牌，令牌只在 Rust 侧。 */
@@ -362,6 +455,9 @@ export interface AccountStatus {
   usableUntil?: number | null;
   /** 现在连的账号服务地址；域名被封时会自动换成备用地址 */
   endpoint?: string | null;
+  traffic?: AccountTraffic | null;
+  /** 上次登录的用户名 */
+  lastAccount?: string | null;
 }
 
 export interface AccountConfig {
@@ -369,6 +465,9 @@ export interface AccountConfig {
   brand: string;
   registrationEnabled: boolean;
   inviteRequired: boolean;
+  /** 旧后台没有：按能发邮件处理 */
+  mailEnabled?: boolean | null;
+  trafficGuard?: boolean;
 }
 
 export interface UsageValue {

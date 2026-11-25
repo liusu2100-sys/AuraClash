@@ -206,7 +206,7 @@ fn session_group(state: &AppState, proxies: &Value) -> Result<String, String> {
     primary_group(proxies, &state.settings().mode)
 }
 
-fn targets(settings: &Settings) -> Vec<String> {
+pub(crate) fn targets(settings: &Settings) -> Vec<String> {
     if cfg!(debug_assertions) {
         if let Ok(url) = std::env::var("AURA_CONNECTION_TEST_URL") {
             return vec![url];
@@ -377,6 +377,7 @@ pub async fn connect_proxy(app: AppHandle) -> Result<ConnectionStatus, String> {
         return Ok(state.connection.status());
     }
     let result: Result<Proof, String> = async {
+        crate::isolation::assert_normal_allowed(&state)?;
         crate::account::assert_proxy_allowed(&app)?;
         if state.settings().active_profile.is_none() {
             return Err("请先导入并选择订阅配置".into());

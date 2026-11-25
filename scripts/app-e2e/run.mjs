@@ -362,7 +362,7 @@ await t('切换节点后流量走新节点', async () => {
   await select('Sel', 'B');
   eq(await groupNow('Sel'), 'B');
   const a = await delta(A, async () => delta(B, () => curl(V('/bytes/5000'), { proxy: PORT })));
-  ok(a.r.conns === 1 && a.conns === 0, `A ${a.conns} B ${a.r.conns}`);
+  ok(a.r.conns === 1 && a.conns === 0, `A ${a.conns} B ${a.r.conns} 目标 ${B.targets.slice(-a.r.conns).join('、')}`);
   await select('Sel', 'A');
 });
 await t('选择不存在的节点报错', async () => {

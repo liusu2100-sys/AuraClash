@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "depends": ["nftables", "iproute2", "pkexec | policykit-1"],
+        "files": {
+          "/usr/libexec/aura-isolation/aura-isolation": "../guard/service/target/release/aura-isolation",
+          "/usr/libexec/aura-isolation/sealed.nft": "../guard/service/linux/sealed.nft",
+          "/usr/lib/systemd/system/aura-isolation.service": "../guard/service/linux/aura-isolation.service",
+          "/usr/share/polkit-1/actions/io.github.auraclash.isolation.policy": "../guard/service/linux/io.github.auraclash.isolation.policy"
+        },
+        "postInstallScript": "../guard/service/linux/postinst.sh",
+        "preRemoveScript": "../guard/service/linux/prerm.sh",
+        "postRemoveScript": "../guard/service/linux/postrm.sh"
+      }
+    }
+  }
+}

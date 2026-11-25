@@ -4,8 +4,11 @@ import type {
   AppUpdate,
   ProtectionStatus,
   GuardStatus,
+  IsolationCandidate,
+  IsolationStatus,
   AccountConfig,
-  AccountDevice,
+  AccountDevices,
+  AccountResult,
   AccountStatus,
   AuraSubConfig,
   ConnectionsSnapshot,
@@ -32,6 +35,7 @@ import type {
   Settings,
   SimulateResult,
   Traffic,
+  WebTarget,
 } from './types';
 
 export type Unsubscribe = () => void;
@@ -54,6 +58,17 @@ export interface Backend {
   recoverGuardService(): Promise<GuardStatus>;
   uninstallGuardService(): Promise<GuardStatus>;
   disableProtection(): Promise<ProtectionStatus>;
+  isolationStatus(): Promise<IsolationStatus>;
+  isolationCandidates(): Promise<IsolationCandidate[]>;
+  isolationEnable(nodes: string[], lanPorts: number[], consent: boolean): Promise<IsolationStatus>;
+  isolationDisable(): Promise<IsolationStatus>;
+  /** 请管理员授权当前用户，会弹出系统的授权窗口 */
+  isolationAuthorize(): Promise<IsolationStatus>;
+  isolationRetry(): Promise<IsolationStatus>;
+  isolationSetNodes(nodes: string[]): Promise<IsolationStatus>;
+  isolationSetLan(ports: number[]): Promise<IsolationStatus>;
+  /** 离线恢复：不管状态如何都移除隔离的规则，需要管理员身份 */
+  isolationRecover(): Promise<IsolationStatus>;
   connectProxy(): Promise<ProxyConnection>;
   disconnectProxy(): Promise<ProxyConnection>;
   restartCore(): Promise<CoreStatus>;
@@ -105,8 +120,15 @@ export interface Backend {
   accountRegister(username: string, password: string, email: string, inviteCode: string): Promise<AccountStatus>;
   accountForgot(account: string): Promise<string>;
   accountRefresh(): Promise<AccountStatus>;
-  accountDevices(): Promise<{ devices: AccountDevice[] }>;
-  accountActivate(): Promise<AccountStatus>;
+  accountDevices(): Promise<AccountDevices>;
+  /** replaceLink：名额满时让出名额的设备链接 */
+  accountActivate(replaceLink?: string): Promise<AccountStatus>;
+  accountChangePassword(currentPassword: string, newPassword: string): Promise<AccountStatus>;
+  accountChangeEmail(email: string, currentPassword: string): Promise<AccountResult>;
+  accountSendVerifyMail(): Promise<string>;
+  accountRedeem(code: string): Promise<AccountResult>;
+  /** 用户中心、购买页的地址，后台支持时打开就是登录状态 */
+  accountWebUrl(target: WebTarget): Promise<string>;
   accountNetworkGrant(): Promise<AccountStatus>;
   accountRevokeDevice(id: string): Promise<AccountStatus>;
   accountLogout(): Promise<AccountStatus>;
@@ -119,7 +141,7 @@ export interface Backend {
   reportPanel(id: string): Promise<Profile>;
   dismissPanelNotice(id: string, noticeId: string): Promise<void>;
   onEvent<T>(
-    name: 'guard-changed' | 'protection-changed' | 'connection-changed' | 'account-changed' | 'settings-changed' | 'core-status' | 'core-config-changed' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice' | 'app-update-progress',
+    name: 'isolation-changed' | 'guard-changed' | 'protection-changed' | 'connection-changed' | 'account-changed' | 'settings-changed' | 'core-status' | 'core-config-changed' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice' | 'app-update-progress',
     cb: (payload: T) => void,
   ): Unsubscribe;
 
@@ -153,7 +175,8 @@ export interface Backend {
   nat(proxy: string): Promise<NATResult>;
   siteTest(urls: string[], timeoutMs?: number): Promise<SiteTestResult[]>;
   usageQuery(q: UsageQuery): Promise<UsageResult>;
-  usageClear(): Promise<void>;
+  /** keep：账号订阅的 ID，清空后保留它们最近 8 天的流量合计（不含明细） */
+  usageClear(keep?: string[]): Promise<void>;
 }
 
 export function isTauri(): boolean {

@@ -22,7 +22,9 @@ import { useApp } from '../store/app';
 import { useUpdate } from '../store/update';
 import { ConnectionModeSelector } from '../components/ConnectionModeSelector';
 import { Badge, Button, Card, cn, Dialog, Field, IconButton, Input, PageHeader, Segmented, Select, Switch, Textarea } from '../components/ui';
-import type { AccountDevice, DnsOverride, NetInterface, Settings as S, TunOptions } from '../lib/types';
+import type { DnsOverride, NetInterface, Settings as S, TunOptions } from '../lib/types';
+import { openExternal } from '../lib/external';
+import { AccountRows } from '../components/account/section';
 
 const CodeEditor = lazy(() => import('../components/YamlEditor'));
 
@@ -48,119 +50,6 @@ function Section({ id, title, children }: { id: string; title: string; children:
       <Card className="divide-y divide-line">{children}</Card>
     </section>
   );
-}
-
-const SUBSCRIPTION_LABEL: Record<string, string> = {
-  none: '没有套餐',
-  active: '使用中',
-  expiring: '即将到期',
-  expired: '已到期',
-  disabled: '已停用',
-};
-
-function AccountRows() {
-  const account = useApp((s) => s.account);
-  const backend = useApp((s) => s.backend);
-  const setAccount = useApp((s) => s.setAccount);
-  const toast = useApp((s) => s.toast);
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const me = account?.me;
-  if (!me) return null;
-  const sub = me.subscription;
-  const open = (url: string) => void window.open(url, '_blank');
-  const refresh = async () => {
-    setBusy(true);
-    try {
-      const status = await backend!.accountRefresh();
-      setAccount(status);
-      if (status.loggedIn && status.lastError) toast('error', status.lastError);
-    } catch (e) {
-      toast('error', String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const logout = async () => {
-    setBusy(true);
-    try {
-      setAccount(await backend!.accountLogout());
-    } catch (e) {
-      toast('error', String(e));
-      setBusy(false);
-    }
-  };
-  return (
-    <>
-      <Row title={me.member.username} desc={`${me.member.email || '未绑定邮箱，无法自助找回密码'}${endpointHost(account.endpoint) ? ` · 服务器 ${endpointHost(account.endpoint)}` : ''}`}>
-        <Button size="sm" variant="ghost" onClick={() => open(me.links.member)}>用户中心</Button>
-        <Button size="sm" variant="ghost" onClick={() => setConfirm(true)}>退出登录</Button>
-      </Row>
-      <Row
-        title={<span className="flex items-center gap-2">{sub.plan?.name || '订阅'}<Badge tone={sub.status === 'active' ? 'good' : sub.status === 'none' ? 'neutral' : 'warn'}>{SUBSCRIPTION_LABEL[sub.status] ?? sub.status}</Badge></span>}
-        desc={account.offline ? `暂时连不上账号服务，显示的是上次的数据${sub.expiresAt ? ` · 到期 ${new Date(sub.expiresAt * 1000).toLocaleDateString()}` : ''}${account.usableUntil ? ` · 离线可用至 ${new Date(account.usableUntil * 1000).toLocaleString()}` : ''}` : sub.expiresAt ? `到期 ${new Date(sub.expiresAt * 1000).toLocaleDateString()}` : sub.status === 'none' ? '购买或兑换后，订阅会自动导入' : '不限到期时间'}
-      >
-        <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} loading={busy} onClick={() => void refresh()}>刷新</Button>
-        <Button size="sm" onClick={() => open(me.links.shop)}>{sub.status === 'none' ? '购买套餐' : '续费'}</Button>
-      </Row>
-      {account.accessBlock && <div className="px-4 py-2.5 text-xs text-bad">托管订阅已停用：{account.accessBlock}</div>}
-      {account.syncError && <div className="px-4 py-2.5 text-xs text-bad">订阅导入失败：{account.syncError}</div>}
-      {me.device && <AccountDevices />}
-      <Dialog
-        open={confirm}
-        onOpenChange={setConfirm}
-        title="退出登录？"
-        desc="会停止内核、关闭系统代理，并移除这个账号的订阅。之后重新登录即可恢复。"
-        footer={
-          <>
-            <Button onClick={() => setConfirm(false)}>取消</Button>
-            <Button variant="danger" loading={busy} onClick={() => void logout()}>退出登录</Button>
-          </>
-        }
-      >
-        <p className="text-[13px] text-muted">账号本身和已购买的套餐不受影响。</p>
-      </Dialog>
-    </>
-  );
-}
-
-function AccountDevices() {
-  const backend = useApp((s) => s.backend);
-  const account = useApp((s) => s.account);
-  const setAccount = useApp((s) => s.setAccount);
-  const toast = useApp((s) => s.toast);
-  const [devices, setDevices] = useState<AccountDevice[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [selected, setSelected] = useState<AccountDevice | null>(null);
-  const device = account?.me?.device;
-  useEffect(() => {
-    let cancelled = false;
-    void backend?.accountDevices().then((r) => { if (!cancelled) { setDevices(r.devices); setError(''); } }).catch((e) => { if (!cancelled) setError(String(e)); });
-    return () => { cancelled = true; };
-  }, [backend, device?.installationId, device?.status, device?.used]);
-  if (!backend || !device) return null;
-  const run = async (action: () => Promise<NonNullable<typeof account>>) => {
-    setBusy(true);
-    try {
-      const status = await action();
-      setAccount(status);
-      setSelected(null);
-      setDevices(status.loggedIn ? (await backend.accountDevices()).devices : []);
-    } catch (e) { toast('error', String(e)); } finally { setBusy(false); }
-  };
-  const labels: Record<string, string> = { active: '已激活', activation_required: '待激活', limit_reached: '设备名额已满', revoked: '已移除' };
-  return <>
-    <Row title={`设备 ${device.used}/${device.limit}`} desc={labels[device.status] ?? device.status}>
-      {device.status !== 'active' && <Button size="sm" icon={<Plus className="size-3.5" />} loading={busy} onClick={() => void run(() => backend.accountActivate())}>激活本设备</Button>}
-      {device.status === 'active' && <Button size="sm" variant="ghost" icon={<Network className="size-3.5" />} loading={busy} onClick={() => void run(() => backend.accountNetworkGrant())}>申请换网</Button>}
-    </Row>
-    {error && <div role="alert" className="px-4 py-2 text-xs text-bad">{error}</div>}
-    {devices.map((d) => <Row key={d.id} title={<span className="flex items-center gap-2"><span className="font-mono text-xs">{d.deviceId.slice(0, 12)}</span>{d.id === device.installationId && <Badge>本设备</Badge>}<Badge tone={d.status === 'active' ? 'good' : 'neutral'}>{labels[d.status] ?? d.status}</Badge></span>} desc={`最近更新 ${new Date(d.lastSeenAt * 1000).toLocaleString()}`}>
-      {d.status === 'active' && <IconButton label="移除设备" disabled={busy} onClick={() => setSelected(d)}><Trash2 className="size-4" /></IconButton>}
-    </Row>)}
-    <Dialog open={selected !== null} onOpenChange={(open) => { if (!open) setSelected(null); }} title="移除设备？" desc="会吊销该设备的登录、订阅和上报凭据，并释放设备名额。移除本设备会同时退出登录。" footer={<><Button onClick={() => setSelected(null)}>取消</Button><Button variant="danger" loading={busy} onClick={() => selected && void run(() => backend.accountRevokeDevice(selected.id))}>移除设备</Button></>}><p className="font-mono text-xs text-muted">{selected?.deviceId}</p></Dialog>
-  </>;
 }
 
 function Row({ title, desc, children }: { title: ReactNode; desc?: ReactNode; children: ReactNode }) {
@@ -579,8 +468,8 @@ export function Settings() {
   const coreBusy = useApp((s) => s.coreBusy);
   const focus = useApp((s) => s.settingsFocus);
   useEffect(() => {
-    if (focus !== 'net' || !settings || !info) return;
-    document.getElementById('settings-net')?.scrollIntoView({ block: 'start' });
+    if (!focus || !settings || !info) return;
+    document.getElementById(`settings-${focus}`)?.scrollIntoView({ block: 'start' });
     useApp.setState({ settingsFocus: null });
   }, [focus, settings, info]);
   const { patchSettings, backend, toast } = useApp.getState();
@@ -604,7 +493,7 @@ export function Settings() {
   };
   const openUi = (tpl: string) => {
     const url = tpl.replace(/%host/g, '127.0.0.1').replace(/%port/g, String(settings.controllerPort)).replace(/%secret/g, encodeURIComponent(info.secret));
-    window.open(url, '_blank');
+    void openExternal(url);
   };
 
   return (
@@ -1010,11 +899,3 @@ export function Settings() {
 }
 
 /** 账号服务地址只显示主机名 */
-function endpointHost(endpoint?: string | null): string {
-  if (!endpoint) return '';
-  try {
-    return new URL(endpoint).host;
-  } catch {
-    return '';
-  }
-}

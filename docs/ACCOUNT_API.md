@@ -2,7 +2,7 @@
 
 2026-11-14：当前客户端已增加协议 2 的安装激活与独立拉取/上报凭据。下文原接口示例保留作旧版背景，不能用于部署新版后端。新版接入见 [Netboard 接入](NETBOARD_INTEGRATION_2026-11-14.md)。
 
-AuraClash 在客户端内直接注册、登录，并自动导入账号的订阅。后台实现是 netboard 的 `aura-client-api` 分支，开启方式是 `CLIENT_API_ENABLED=1`。
+AuraClash 在客户端内直接注册、登录，并自动导入账号的订阅。后台实现是 netboard，开启方式是 `CLIENT_API_ENABLED=1`（设备激活、用量上报另有两个开关，见 netboard 的 `docs/auraclash-integration.md`）。
 
 ## 启用
 
@@ -30,6 +30,16 @@ AURA_API_BASE=https://sub.example.com,https://sub2.example.net AURA_LEASE_PUBLIC
 | `POST auth/forgot.php` | 验证题 | 发送重置密码邮件 |
 | `GET me.php` | 令牌 | 账号、订阅、权益、公告 |
 | `POST logout.php` | 令牌 | 吊销当前设备的令牌 |
+| `POST account/password.php` | 令牌 | 改密码，返回新令牌；其他设备和网页的登录全部失效 |
+| `POST account/email.php` | 令牌 | 绑定或更换邮箱，要核对当前密码 |
+| `POST account/verify-mail.php` | 令牌 | 重发验证邮件 |
+| `POST account/redeem.php` | 令牌 | 兑换卡密 |
+| `POST account/web-login.php` | 令牌 | 一次性网页登录地址（`target`：`member`、`shop`、`ticket`） |
+| `GET devices/index.php` | 令牌 | 设备列表（名字、系统、版本、本月流量）和可以让出名额的设备链接 |
+| `POST devices/activate.php` | 令牌 | 激活本机；名额满时带 `replaceLinkId` 让一条设备链接让出名额 |
+| `POST devices/revoke.php` | 令牌 | 移除设备，字段 `id` |
+
+`config.php` 和 `me.php` 的 `features` 列出后台支持的功能（`password`、`email`、`redeem`、`web_login`、`device_replace`、`traffic`）。没有列出的，客户端不显示入口，所以新客户端可以连旧后台。`config.php` 的 `mailEnabled` 为假时，登录页直接说明找回密码要联系客服。
 
 令牌通过 `Authorization: Bearer` 发送。错误统一为 `{"ok":false,"code":"…","message":"…"}`：
 
@@ -38,7 +48,8 @@ AURA_API_BASE=https://sub.example.com,https://sub2.example.net AURA_LEASE_PUBLIC
 | `401` | `invalid_credentials` | 提示账号或密码错误。账号不存在时结果相同 |
 | `401` | `session_invalid` | 删除令牌，回到登录页，已在运行的代理不断开 |
 | `403` | `challenge_failed` | 重新取题 |
-| `429` | `rate_limited` | 显示提示，响应带 `Retry-After` |
+| `400` | `invalid_password` | 改密码、换邮箱时当前密码不对 |
+| `429` | `rate_limited` | 显示提示，按响应头 `Retry-After` 倒计时，到时间前不能再提交 |
 | 连不上或 `5xx` | | 保留上次的数据，显示离线状态 |
 
 ## 地址列表（域名被封时自动换用）
@@ -73,6 +84,17 @@ AURA_API_BASE=https://sub.example.com,https://sub2.example.net AURA_LEASE_PUBLIC
 - **防止停住或回调时间：** 本机记着“见过的最晚时间”，它取本机时间、凭证签发时间和累计运行时长（单调时钟）中最晚的。到期按它和本机时间中较晚的算，所以把系统时间停住或每次启动前调回去，离线宽限最多也只能用到“累计运行这么久”。
 - **强制更新：** 凭证里的 `minv`（最低版本）和 `minat`（强制时间）由后端执行：本机版本更旧且过了强制时间时，停掉并拒绝启动托管订阅的代理，界面显示原因；订阅不删，更新后直接可用。没到强制时间只提醒。要求写在签名的凭证里，屏蔽更新接口绕不过去。
 - 连不上后台只算离线：在 `until` 之前照常使用，界面显示“离线可用至”（`usableUntil`）。续费或恢复联网刷新后，托管订阅自动重新导入。
+
+## 流量保护
+
+`me.php` 的 `traffic` 是账号订阅今日、本月的流量（上传加下载，所有 AuraClash 设备合计）和限额，上报接口的应答里也带最新的。实现见 `src-tauri/src/traffic.rs`、`src/components/account/traffic.tsx`。
+
+- `enabled` 为真时，账号订阅至少上报流量合计（级别 `total`），用户不能关；节点、应用、分类、域名这些明细仍由用户决定。注册页、登录页、授权对话框和流量统计页都写明。自己导入的订阅不受影响。
+- 每 20 秒读一次本机今天的实时用量，把后台还不知道的部分加进去：`max(0, 本机 - 后台记的本机部分)`。所以用完后几十秒内就能暂停，不用等 5 分钟一次的上报。
+- `action` 为 `notice` 只提醒；为 `pause` 时停掉正在用账号订阅的代理并拒绝启动，订阅不删，到重置时间自动恢复。签名凭证里的 `tpu`（暂停到什么时候）是同一个结论，改本机缓存绕不过去。
+- 合计的起点记在 `PanelLink.metered_from`：刚登录导入的从当前小时算起；改授权级别不重新起算。以前明确拒绝过的改为只报合计，从下一个整点开始，不补报。
+- 内核每 250 毫秒看一次连接表，存活更短的连接归不到节点上，不计入合计，所以统计值会略小于真实值。
+- 流量统计页“清空”时，账号订阅最近 8 天的每小时合计留在内核里（`metered`，没有明细，界面上查不到）。
 
 ## 登录请求
 
@@ -116,10 +138,12 @@ AURA_API_BASE=https://sub.example.com,https://sub2.example.net AURA_LEASE_PUBLIC
 
 ## 客户端的约定
 
-- **密码：** 只从登录表单传到 Rust，再经 HTTPS 发给后台，不进全局状态，不保存，不写日志。
+- **密码：** 只从表单传到 Rust，再经 HTTPS 发给后台，不进全局状态，不保存，不写日志。登录页只记住上次的用户名。
+- **网页：** 用户中心、购买页用系统浏览器打开一次性登录地址（`src/lib/external.ts`、`account_web_url`），账号令牌不进网址。应用里不要用 `window.open`：没有新窗口处理，Mac 上点了没反应。
+- **锁：** `AccountState::trusted()`、`status()` 自己会锁 `inner`，持有 `inner` 时不要调用，否则会把自己锁死（`configure_fetch` 犯过这个错，账号版一导入订阅就卡死）。
 - **令牌：** 只在 Rust 侧。macOS 存钥匙串，Windows 存凭据管理器。Linux 和安卓暂时存在数据目录下权限为 600 的 `account.token`，安卓换成 Keystore 的工作留到接入虚拟网卡时。令牌和 `account.json` 都不进备份。
 - **托管订阅：** 登录后自动导入并设为当前配置，用户不能手动删除。订阅令牌被重置时自动换成新地址。
-- **上报：** 登录不等于同意上报，用量上报仍然单独授权。公告走 `/me.php`，所以拒绝上报也能收到到期提醒。
+- **上报：** 账号订阅在流量保护打开时至少上报流量合计，明细单独授权；没开流量保护时可以全部关掉。公告走 `/me.php`，所以不上报明细也能收到到期提醒。
 - **公告：** 账号公告和订阅自带的公告都进顶栏铃铛的公告中心，未读的计数。带 `popup: true` 或 `error` 级别的未读公告逐条弹窗，点“知道了”算已读，不再弹；窗口不可见或有其他对话框时排队等待。到期提醒（ID 以 `exp-` 开头为即将到期、`expd-` 为已到期）另外在概览页显示横幅，带续费按钮；已到期会弹窗一次。实现见 `src/components/Notices.tsx`。
 - **断网：** 后台连不上时保持登录。令牌失效时只挡界面，已在运行的代理不断开。只有主动退出才停止内核、关闭系统代理并移除托管订阅。
 

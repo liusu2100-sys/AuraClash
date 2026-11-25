@@ -80,9 +80,25 @@ pub fn rebase(url: &str, trusted: &[String], target: &str) -> String {
     url.to_string()
 }
 
+/// 两个地址是不是同一个站点（协议、主机、端口都相同）
+pub fn same_origin(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin() && a.username().is_empty() && a.password().is_none(),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_origin_needs_scheme_host_and_port() {
+        assert!(same_origin("https://a.com/client_login.php?k=1", "https://a.com"));
+        for other in ["http://a.com/", "https://a.com.evil.com/", "https://a.com:8443/", "https://user@a.com/", "javascript:alert(1)", ""] {
+            assert!(!same_origin(other, "https://a.com"), "{other}");
+        }
+    }
 
     fn list(ver: u64, op: &str, endpoints: &[&str]) -> EndpointList {
         EndpointList { v: 1, op: op.into(), ver, iat: 0, endpoints: endpoints.iter().map(|s| s.to_string()).collect() }

@@ -1,9 +1,12 @@
 node_modules
 dist
 src-tauri/target
+guard/target
+guard/service/target
 src-tauri/gen/schemas
 src-tauri/binaries/aura-core-*
 src-tauri/binaries/aura-guard-*
+src-tauri/binaries/aura-isolation-*
 .env
 .env.*
 !.env.example
@@ -15,3 +18,4 @@ src-tauri/binaries/aura-guard-*
 .DS_Store
 *.tsbuildinfo
 ui-e2e-failures/
+/packages/

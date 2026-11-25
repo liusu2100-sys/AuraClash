@@ -11,6 +11,7 @@ pub mod commands;
 pub mod connection;
 pub mod protection;
 pub mod guard;
+pub mod isolation;
 pub mod endpoints;
 pub mod lease;
 pub mod proxy_lease;
@@ -28,6 +29,7 @@ pub mod profiles;
 pub mod secure_store;
 pub mod settings;
 pub mod state;
+pub mod traffic;
 pub mod sysproxy;
 pub mod system;
 #[cfg(desktop)]
@@ -142,6 +144,7 @@ pub fn run() {
                 sysproxy::spawn_guard(app.handle().clone());
                 commands::spawn_core_monitor(app.handle().clone());
                 protection::spawn_monitor(app.handle().clone());
+                isolation::init(app.handle());
             }
 
             let state = app.state::<AppState>();
@@ -154,6 +157,10 @@ pub fn run() {
             {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
+                    // 隔离开着：普通内核不启动，也不用报错，界面上有隔离的状态
+                    if handle.state::<AppState>().isolation.active() {
+                        return;
+                    }
                     if let Err(e) = commands::restart_core_inner(&handle).await {
                         log::error!("内核启动失败: {e}");
                         let _ = handle.emit("core-error", e);
@@ -192,6 +199,15 @@ pub fn run() {
             protection::enable_protection,
             protection::disable_protection,
             protection::strict::disable_strict_protection,
+            isolation::isolation_status,
+            isolation::isolation_candidates,
+            isolation::isolation_enable,
+            isolation::isolation_disable,
+            isolation::isolation_retry,
+            isolation::isolation_set_nodes,
+            isolation::isolation_set_lan,
+            isolation::isolation_authorize,
+            isolation::isolation_recover,
             connection::connect_proxy,
             connection::disconnect_proxy,
             app_update::check_app_update,
@@ -201,6 +217,11 @@ pub fn run() {
             account::account_login,
             account::account_register,
             account::account_forgot,
+            account::account_change_password,
+            account::account_change_email,
+            account::account_send_verify_mail,
+            account::account_redeem,
+            account::account_web_url,
             account::account_refresh,
             account::account_devices,
             account::account_activate,

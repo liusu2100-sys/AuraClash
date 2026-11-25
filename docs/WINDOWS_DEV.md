@@ -73,7 +73,7 @@ node scripts/ui-e2e.mjs                         # 需要先在 1420 端口运行
 3. **服务模式。** 把内核注册为 Windows 服务，普通权限运行界面也能开启 TUN；同时需要添加防火墙规则。macOS 和 Linux 目前用 setuid 方案，也计划改成服务模式。
 4. **安装包。** 目前生成 NSIS 和 MSI 两种。还有两项需要决定：
    - 是否内置固定版本的 WebView2，以兼容没有 WebView2 的系统；
-   - 是否在 CI 中增加 ARM64 安装包。
+   - 是否增加 ARM64 安装包。
 
 ## 真实应用实测
 
@@ -81,11 +81,15 @@ node scripts/ui-e2e.mjs                         # 需要先在 1420 端口运行
 
 内核通过 `POST /aura/shutdown` 优雅退出（`core::stop`），Windows 上也走这条路。界面被强杀时由 Job 直接结束内核。
 
-## CI 发版
+## 发版
 
-推送 `v*` 标签后，`.github/workflows/build.yml` 会为四个平台打包，并生成一个草稿 Release。
+安装包在本机打，不用 GitHub 的自动构建，见 [LOCAL_BUILD.md](LOCAL_BUILD.md)：
+
+```sh
+npm run pack -- windows
+```
 
 开始之前需要做两件事：
 
-- **配置签名私钥。** 在仓库 Secrets 里添加 `TAURI_SIGNING_PRIVATE_KEY`，内容是 `~/.tauri/auraclash.key`。没有它，生成更新包那一步会失败。
+- **更新签名。** 要生成更新包，设 `TAURI_SIGNING_PRIVATE_KEY`，值是 `~/.tauri/auraclash.key` 的路径。
 - **改更新地址。** `src-tauri/tauri.conf.json` 里的 `plugins.updater.endpoints` 还是占位的 `auraclash/auraclash`，要改成实际的仓库地址。另外，私有仓库的 Release 不能匿名下载，所以仓库保持私有期间，自动更新用不了。

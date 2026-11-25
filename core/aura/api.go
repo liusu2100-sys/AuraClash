@@ -40,6 +40,7 @@ func NewHandler(secret string) http.Handler {
 	mux.HandleFunc("POST /aura/sitetest", handleSiteTest)
 	mux.HandleFunc("POST /aura/connection-check", handleConnection)
 	mux.HandleFunc("POST /aura/protection/verify", handleProtectionVerify)
+	mux.HandleFunc("POST /aura/isolation/pin", handleIsolationPin)
 	mux.HandleFunc("GET /aura/usage", handleUsageQuery)
 	mux.HandleFunc("GET /aura/usage/export", handleUsageExport)
 	mux.HandleFunc("GET /aura/usage/context", handleUsageContext)

@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/aura-core", "binaries/aura-isolation"],
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/isolation.nsh"
+      }
+    }
+  }
+}

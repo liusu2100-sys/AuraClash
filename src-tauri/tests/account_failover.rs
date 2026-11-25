@@ -131,7 +131,9 @@ async fn other_addresses_are_probed_at_once_instead_of_waiting_for_each_timeout(
     let (c, _) = client(&[&dead(), &dead(), &dead(), &dead()]);
     let started = Instant::now();
     assert!(matches!(c.config().await, Err(AccountError::Network(_))));
-    assert!(started.elapsed() < Duration::from_secs(4));
+    // Windows 连没人监听的端口要重试约 2 秒才报拒绝，先试一个、再一起探测其余的，正好卡在 4 秒多
+    let limit = Duration::from_secs(if cfg!(windows) { 8 } else { 4 });
+    assert!(started.elapsed() < limit, "用了 {:?}", started.elapsed());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

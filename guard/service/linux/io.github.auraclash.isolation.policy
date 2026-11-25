@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <action id="io.github.auraclash.isolation">
+    <description>AuraClash strict isolation</description>
+    <description xml:lang="zh_CN">AuraClash 严格隔离</description>
+    <message>Authentication is required to manage AuraClash strict isolation</message>
+    <message xml:lang="zh_CN">授权当前用户使用 AuraClash 严格隔离，或者恢复普通网络，需要管理员密码</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/aura-isolation/aura-isolation</annotate>
+  </action>
+</policyconfig>

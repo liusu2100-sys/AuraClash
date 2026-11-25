@@ -9,9 +9,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// 打包会把各平台的内核都放在这个目录里，只认本平台的
 fn core_bin() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
-    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("aura-core-")))
+    let name = format!("aura-core-{}{}", env!("TAURI_ENV_TARGET_TRIPLE"), std::env::consts::EXE_SUFFIX);
+    Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(name)).filter(|p| p.exists())
 }
 
 fn free_port() -> u16 {
@@ -186,7 +187,7 @@ async fn core_usage_reported_to_netboard() {
     assert_eq!(link.report_url, format!("{base}/aura_report.php?t={token}"));
     assert_eq!(link.interval, 300);
 
-    let body = panel::build_payload(&device, panel::consent::BASIC, panel::build_hours(&exported, panel::consent::BASIC));
+    let body = panel::build_payload(&device, panel::consent::BASIC, panel::build_hours(&exported, panel::consent::BASIC, 0));
     let resp = api
         .post(&link.report_url)
         .header("X-Aura-Device", &device)

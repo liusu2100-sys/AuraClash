@@ -1,0 +1,3 @@
+# 运行库编进程序里：干净的 Windows 不一定装了 VC 运行库，服务会起不来
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -9,9 +9,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// 打包会把各平台的内核都放在这个目录里，只认本平台的
 fn core_bin() -> Option<PathBuf> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
-    std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("aura-core-")))
+    let name = format!("aura-core-{}{}", env!("TAURI_ENV_TARGET_TRIPLE"), std::env::consts::EXE_SUFFIX);
+    Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries").join(name)).filter(|p| p.exists())
 }
 
 /// 极简 HTTP 服务器：按路径返回订阅内容

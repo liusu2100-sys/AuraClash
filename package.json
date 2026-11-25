@@ -13,8 +13,11 @@
     "tauri": "tauri",
     "core:build": "node scripts/build-core.mjs",
     "guard:build": "node scripts/build-guard.mjs",
+    "pack": "node scripts/pack.mjs",
+    "check": "node scripts/check.mjs",
     "test:app": "node scripts/app-e2e/run.mjs",
-    "test:app:account": "node scripts/app-e2e/account.mjs"
+    "test:app:account": "node scripts/app-e2e/account.mjs",
+    "test:app:isolation": "node scripts/app-e2e/isolation.mjs"
   },
   "dependencies": {
     "@codemirror/lang-javascript": "^6.2.5",

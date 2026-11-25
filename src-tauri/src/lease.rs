@@ -34,6 +34,9 @@ pub struct Claims {
     /// 从这个时间起，低于 minv 的版本不能再用托管订阅；为空表示只提醒
     #[serde(default)]
     pub minat: Option<i64>,
+    /// 流量用完，暂停到什么时候。只停代理，托管订阅保留。旧后台没有
+    #[serde(default)]
+    pub tpu: Option<i64>,
 }
 
 /// 后台签名的账号服务地址列表（前缀 e1，和有效期凭证同一把密钥，前缀不同不能互相冒充）。

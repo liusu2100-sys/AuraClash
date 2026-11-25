@@ -188,7 +188,7 @@ async fn apply_settings_inner(app: &AppHandle, patch: serde_json::Value) -> R<Se
         return Err(e);
     }
     if needs_restart {
-        if !core::user_stopped(&state) {
+        if !core::user_stopped(&state) && !state.isolation.active() {
             result = core::start(&state).await.map(|_| ());
         }
     } else if needs_reload {
@@ -316,6 +316,7 @@ pub fn spawn_core_monitor(app: AppHandle) {
 }
 
 pub async fn restart_core_inner(app: &AppHandle) -> R<CoreStatus> {
+    crate::isolation::assert_normal_allowed(&app.state::<AppState>())?;
     crate::account::assert_proxy_allowed(app)?;
     #[cfg(not(desktop))]
     {
@@ -444,6 +445,12 @@ async fn import_remote_profile(app: &AppHandle, url: String, name: Option<String
     }
     let f = profiles::fetch_opts(&url, proxy_port(&state), &opts).await?;
     let text = profiles::normalize_profile(&f.body)?;
+    let mut link = panel::refresh_link(None, f.panel);
+    if managed && crate::account::totals_required(app) {
+        if let Some(link) = link.as_mut() {
+            link.require_totals(profiles::now(), true);
+        }
+    }
     let fallback = url::Url::parse(url.trim()).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "远程订阅".into());
     let mut p = Profile {
         id: profiles::new_id(),
@@ -455,7 +462,7 @@ async fn import_remote_profile(app: &AppHandle, url: String, name: Option<String
         update_minutes: f.update_hours.map(|h| h * 60).unwrap_or(0),
         allow_insecure: allow_insecure.unwrap_or(false),
         home_url: f.home_url.unwrap_or_default(),
-        panel: panel::refresh_link(None, f.panel),
+        panel: link,
         managed,
         etag: f.etag.unwrap_or_default(),
         ..Default::default()
@@ -1100,8 +1107,11 @@ async fn reload_after_restore(app: &AppHandle) -> R<()> {
         *state.profiles.lock().unwrap() = crate::settings::load_json(&state.dirs.profiles_file());
         *state.aurasub.lock().unwrap() = crate::settings::load_json(&state.dirs.aurasub_file());
     }
-    restart_core_inner(app).await?;
-    let _ = sysproxy::apply(&state);
+    // 严格隔离开着时只恢复设置，普通内核等隔离关闭后再启动
+    if !state.isolation.active() {
+        restart_core_inner(app).await?;
+        let _ = sysproxy::apply(&state);
+    }
     crate::hotkeys::register_all(app);
     emit_settings(app);
     emit_profiles(app);
@@ -1177,18 +1187,29 @@ pub async fn set_relay_chain(app: AppHandle, name: String, proxies: Vec<String>)
 /// 设置面板上报授权：basic / full / denied
 #[tauri::command]
 pub async fn set_panel_consent(app: AppHandle, id: String, level: String) -> R<Profile> {
-    if ![panel::consent::BASIC, panel::consent::FULL, panel::consent::DENIED].contains(&level.as_str()) {
+    if ![panel::consent::TOTAL, panel::consent::BASIC, panel::consent::FULL, panel::consent::DENIED].contains(&level.as_str()) {
         return Err("无效的授权级别".into());
     }
+    let required = crate::account::totals_required(&app);
     let state = app.state::<AppState>();
     let p = {
         let mut idx = state.profiles.lock().unwrap();
         let p = idx.items.iter_mut().find(|p| p.id == id).ok_or("配置不存在")?;
+        if level == panel::consent::DENIED && p.managed && required {
+            return Err("账号订阅要统计流量合计，用来防止大量下载和上传；可以选“仅流量合计”，不含节点、应用和域名".into());
+        }
+        // 自己导入的订阅，对方的面板不一定认识“仅合计”
+        if level == panel::consent::TOTAL && !p.managed {
+            return Err("无效的授权级别".into());
+        }
         let link = p.panel.as_mut().ok_or("该订阅不支持上报")?;
         if link.consent != level || (level != panel::consent::DENIED && link.consented_at <= 0) {
             link.consent = level.clone();
             link.consented_at = profiles::now();
-            link.cursor = 0;
+            // 账号订阅的合计要连续，改级别不从头再来
+            if link.metered_from <= 0 {
+                link.cursor = 0;
+            }
             link.last_report_at = 0;
             link.last_error = None;
             // 在配置锁内更新版本，同一秒内撤回再授权也不能复用旧请求。

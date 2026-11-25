@@ -14,6 +14,7 @@ import { useUpdate } from '../store/update';
 import { Button, cn, Dialog } from './ui';
 import { formatRelative } from '../lib/format';
 import type { PanelNotice } from '../lib/types';
+import { openExternal } from '../lib/external';
 
 const NOTICE_ICON = { warn: TriangleAlert, error: TriangleAlert, info: Info } as const;
 
@@ -76,10 +77,6 @@ export function useNotices(): NoticeItem[] {
     }
     return sortNotices(items);
   }, [account, profiles, backend, setAccount]);
-}
-
-function openExternal(url?: string | null) {
-  if (url) window.open(url, '_blank');
 }
 
 function NoticeIcon({ notice, className }: { notice: PanelNotice; className?: string }) {
@@ -169,7 +166,7 @@ export function NoticeBell() {
             )}
           </div>
           {allNotices && /^https?:\/\//.test(allNotices) && (
-            <button className="flex items-center justify-center gap-1 border-t border-line px-4 py-2.5 text-xs text-accent hover:bg-surface-2" onClick={() => openExternal(allNotices)}>
+            <button className="flex items-center justify-center gap-1 border-t border-line px-4 py-2.5 text-xs text-accent hover:bg-surface-2" onClick={() => void openExternal(allNotices)}>
               查看全部历史公告
               <ExternalLink className="size-3" />
             </button>
@@ -240,7 +237,7 @@ export function NoticePopup() {
       footer={
         <>
           {n.url && (
-            <Button variant="ghost" icon={<ExternalLink className="size-3.5" />} onClick={() => openExternal(n.url)}>
+            <Button variant="ghost" icon={<ExternalLink className="size-3.5" />} onClick={() => void openExternal(n.url)}>
               {isExpiry(n) ? '去续费' : '查看详情'}
             </Button>
           )}
@@ -271,7 +268,7 @@ export function ExpiryBanner({ className }: { className?: string }) {
             {item.notice.body && <span className="ml-2 text-xs text-muted">{item.notice.body}</span>}
           </div>
           {item.notice.url && (
-            <Button size="sm" variant="primary" onClick={() => openExternal(item.notice.url)}>
+            <Button size="sm" variant="primary" onClick={() => void openExternal(item.notice.url)}>
               去续费
             </Button>
           )}

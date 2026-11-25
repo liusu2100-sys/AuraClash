@@ -21,6 +21,8 @@ pub mod consent {
     /// 尚未选择：不上报
     pub const PENDING: &str = "";
     pub const DENIED: &str = "denied";
+    /// 只有每小时的上传、下载合计。账号订阅在后台开了流量保护时的最低级别
+    pub const TOTAL: &str = "total";
     /// 流量、节点、规则分类、应用
     pub const BASIC: &str = "basic";
     /// 额外包含主域名
@@ -58,6 +60,8 @@ pub struct PanelLink {
     pub last_error: Option<String>,
     /// 凭证失效等情况暂停，下次更新订阅时重新发现后恢复
     pub paused: bool,
+    /// 账号订阅的流量合计从哪个小时开始上报（流量保护）。0 表示没有要求，按授权时间算
+    pub metered_from: i64,
     pub notices: Vec<PanelNotice>,
     pub dismissed: Vec<String>,
 }
@@ -77,14 +81,41 @@ impl PanelLink {
     }
 
     pub fn reporting(&self) -> bool {
-        (self.consent == consent::BASIC || self.consent == consent::FULL) && !self.paused
+        matches!(self.consent.as_str(), consent::TOTAL | consent::BASIC | consent::FULL) && !self.paused
     }
 
-    /// 按整小时存储的数据无法拆分授权前后的部分，因此跳过授权所在小时。
-    fn report_from(&self, now: i64) -> i64 {
+    /// 节点、应用、域名这些明细从哪个小时开始给。按整小时存储的数据无法拆分授权前后的部分，因此跳过授权所在小时。
+    fn detail_from(&self, now: i64) -> i64 {
         let granted = if self.consented_at > 0 { self.consented_at } else { now };
-        let first_hour = (granted / 3600).saturating_add(1).saturating_mul(3600);
-        self.cursor.max(first_hour).max(now.saturating_sub(MAX_BACKFILL))
+        (granted / 3600).saturating_add(1).saturating_mul(3600)
+    }
+
+    /// 最早可以上报哪个小时。账号订阅的流量合计不受更改授权级别影响，否则每小时改一次就能一直不报。
+    fn first_hour(&self, now: i64) -> i64 {
+        if self.metered_from > 0 { self.metered_from.min(self.detail_from(now)) } else { self.detail_from(now) }
+    }
+
+    fn report_from(&self, now: i64) -> i64 {
+        self.cursor.max(self.first_hour(now)).max(now.saturating_sub(MAX_BACKFILL))
+    }
+
+    /// 后台开了流量保护的账号订阅：没授权或拒绝过的改为只报合计，并记下合计从哪个小时开始报。返回是否有变化。
+    /// fresh 为刚导入、以前没有流量的订阅，从当前小时算起；已有的订阅从授权后的下一个整点算起，不补报。
+    pub fn require_totals(&mut self, now: i64, fresh: bool) -> bool {
+        let mut changed = false;
+        if self.consent == consent::DENIED || self.consent == consent::PENDING {
+            self.consent = consent::TOTAL.into();
+            self.consented_at = now;
+            self.cursor = 0;
+            self.last_error = None;
+            self.metered_from = 0;
+            changed = true;
+        }
+        if self.metered_from <= 0 {
+            self.metered_from = if fresh { now / 3600 * 3600 } else { self.detail_from(now) };
+            changed = true;
+        }
+        changed
     }
 }
 
@@ -186,12 +217,15 @@ fn top(map: &Value, limit: usize) -> Value {
     Value::Object(out)
 }
 
-/// 按授权级别裁剪内核导出的小时数据
-pub fn build_hours(exported: &[Value], level: &str) -> Vec<Value> {
+/// 按授权级别裁剪内核导出的小时数据。早于 detail_from 的小时和“仅合计”级别只给合计。
+pub fn build_hours(exported: &[Value], level: &str, detail_from: i64) -> Vec<Value> {
     exported
         .iter()
         .take(MAX_HOURS_PER_REPORT)
         .map(|h| {
+            if level == consent::TOTAL || h["h"].as_i64().unwrap_or(0) < detail_from {
+                return json!({ "h": h["h"], "total": h["total"] });
+            }
             let mut o = json!({
                 "h": h["h"],
                 "total": h["total"],
@@ -274,7 +308,7 @@ async fn export_hours(state: &AppState, tag: &str, from: i64) -> Result<Vec<Valu
 }
 
 enum Outcome {
-    Ok { interval: Option<u64>, notices: Option<Vec<PanelNotice>> },
+    Ok { interval: Option<u64>, notices: Option<Vec<PanelNotice>>, traffic: Option<Box<crate::traffic::Traffic>> },
     /// 凭证失效或服务商关闭了上报
     Stop(String),
     RetryAfter(i64, String),
@@ -311,6 +345,7 @@ async fn post(url: &str, body: &Value, device_id: &str, proxy_port: Option<u16>,
             200..=299 => Outcome::Ok {
                 interval: v.get("interval").and_then(|i| i.as_u64()),
                 notices: v.get("notices").map(|_| parse_notices(&v)),
+                traffic: v.get("traffic").and_then(|t| serde_json::from_value(t.clone()).ok()),
             },
             401 | 403 | 404 | 410 => Outcome::Stop(format!("服务商拒绝上报（HTTP {status}）{msg}")),
             429 => Outcome::RetryAfter(retry.unwrap_or(600).clamp(60, 86400), format!("上报过于频繁 {msg}")),
@@ -352,18 +387,22 @@ pub async fn report(app: &AppHandle, id: &str) -> Result<Profile, String> {
     if !link.reporting() {
         return Err("未授权上报".into());
     }
-    if !crate::core::is_alive(&state) {
+    // 严格隔离期间普通内核停着，流量由隔离内核计量
+    let alive = crate::core::is_alive(&state);
+    if !alive && !state.isolation.active() {
         return Err("内核未运行".into());
     }
     let now = profiles::now();
     let (latest, outcome) = with_consent_guard(changes, async {
-        let exported = export_hours(&state, id, link.report_from(now)).await?;
+        let from = link.report_from(now);
+        let exported = if alive { Some(export_hours(&state, id, from).await?) } else { None };
+        let exported = state.isolation.merge_hours(id, exported, from).ok_or("没有要上报的流量")?;
         let latest = exported.last().and_then(|h| h["h"].as_i64()).unwrap_or(link.cursor);
         let report_url = if p.managed { crate::account::route(app, &link.report_url) } else { link.report_url.clone() };
         let scoped = if p.managed { crate::account::report_credentials(app, &report_url)? } else { None };
         if p.managed && scoped.is_none() && report_url.contains("/api/v1/usage.php") { return Err("上报地址不属于当前安装".into()) }
         let device = scoped.as_ref().map(|s| s.2.clone()).unwrap_or_else(|| device_id(&state, &p.url));
-        let mut body = build_payload(&device, &link.consent, build_hours(&exported, &link.consent));
+        let mut body = build_payload(&device, &link.consent, build_hours(&exported, &link.consent, link.detail_from(now)));
         if let Some((_, sequence, _)) = &scoped { body["sequence"] = json!(sequence); }
         let outcome = post(&report_url, &body, &device, Some(state.settings().mixed_port), scoped.as_ref().map(|s| s.0.as_str())).await;
         Ok((latest, outcome))
@@ -372,10 +411,14 @@ pub async fn report(app: &AppHandle, id: &str) -> Result<Profile, String> {
         Outcome::Ok { .. } => Ok(()),
         Outcome::Stop(e) | Outcome::RetryAfter(_, e) | Outcome::Fail(e) => Err(e.clone()),
     };
+    // 后台算好的最新用量：马上用来判断要不要提醒、暂停，不等下一次刷新账号
+    if let (true, Outcome::Ok { traffic: Some(traffic), .. }) = (p.managed, &outcome) {
+        crate::account::adopt_traffic(app, traffic.as_ref().clone());
+    }
     let updated = update_link(&state, id, &link, revision, |l| {
         l.last_report_at = now;
         match outcome {
-            Outcome::Ok { interval, notices } => {
+            Outcome::Ok { interval, notices, .. } => {
                 l.last_error = None;
                 l.cursor = latest.max(l.cursor);
                 if let Some(i) = interval {
@@ -432,6 +475,82 @@ pub fn spawn_reporter(app: AppHandle) {
     });
 }
 
+/// 账号订阅按后台的流量保护要求上报合计。重新激活后，因为凭据失效暂停的上报也在这里恢复。
+pub fn require_managed_totals(app: &AppHandle, device_active: bool) {
+    let state = app.state::<AppState>();
+    let changed = {
+        let mut idx = state.profiles.lock().unwrap();
+        let now = profiles::now();
+        let mut changed = false;
+        for link in idx.items.iter_mut().filter(|p| p.managed).filter_map(|p| p.panel.as_mut()) {
+            changed |= link.require_totals(now, false);
+            if device_active && link.paused {
+                link.paused = false;
+                link.last_error = None;
+                changed = true;
+            }
+        }
+        if changed {
+            state.panel_consent_changed.send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+        changed
+    };
+    if changed {
+        if let Err(e) = state.save_profiles() {
+            log::warn!("保存上报设置失败: {e}");
+        }
+        let items = state.profiles.lock().unwrap().items.clone();
+        let _ = app.emit("profiles-changed", &items);
+    }
+}
+
+/// 账号订阅从 from 开始、会上报给后台的本机流量（上传加下载），含严格隔离期间的。普通内核和隔离都没在运行时返回 None。
+pub async fn local_bytes(state: &AppState, profile: &Profile, from: i64) -> Option<i64> {
+    let start = from.max(profile.panel.as_ref()?.first_hour(profiles::now()));
+    let isolated = state.isolation.local_bytes(&profile.id, start);
+    if crate::core::is_alive(state) {
+        return Some(core_bytes(state, profile, from).await?.saturating_add(isolated));
+    }
+    state.isolation.active().then(|| isolated.saturating_add(state.isolation.normal_bytes(&profile.id, from)))
+}
+
+/// 普通内核统计里还没报完的小时，按用户授权的级别裁剪。开启严格隔离、停普通内核之前留底用。
+pub async fn exported(state: &AppState, profile: &Profile) -> Result<Vec<Value>, String> {
+    let link = profile.panel.as_ref().ok_or("该订阅不支持上报")?;
+    let now = profiles::now();
+    let hours = export_hours(state, &profile.id, link.report_from(now)).await?;
+    Ok(build_hours(&hours, &link.consent, link.detail_from(now)))
+}
+
+/// 普通内核统计到的部分。内核没运行时返回 None。
+pub async fn core_bytes(state: &AppState, profile: &Profile, from: i64) -> Option<i64> {
+    let link = profile.panel.as_ref()?;
+    let start = from.max(link.first_hour(profiles::now()));
+    let s = state.settings();
+    let mut total = 0;
+    // 清空过统计时，合计留在 metered 里
+    for kind in ["proxy", "metered"] {
+        let v: Value = http_client(None)
+            .ok()?
+            .get(format!(
+                "http://127.0.0.1:{}/aura/usage?tag={}&kind={kind}&from={start}&to={}",
+                s.aura_port,
+                percent_encoding::utf8_percent_encode(&profile.id, percent_encoding::NON_ALPHANUMERIC),
+                profiles::now() + 3600
+            ))
+            .bearer_auth(&s.secret)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        total += v["total"]["up"].as_i64().unwrap_or(0) + v["total"]["down"].as_i64().unwrap_or(0);
+    }
+    Some(total)
+}
+
 /// 告诉内核之后的流量属于哪个订阅
 pub async fn sync_usage_tag(state: &AppState) {
     let s = state.settings();
@@ -462,6 +581,27 @@ mod tests {
         assert_eq!(link.report_from(18200), 21600);
         link.consented_at = 0;
         assert_eq!(link.report_from(22000), 25200);
+    }
+
+    #[test]
+    fn managed_totals_cannot_be_skipped_by_changing_the_level() {
+        // 刚登录导入：合计从当前小时算起，明细从下一个整点开始
+        let mut link = PanelLink { consent: consent::BASIC.into(), consented_at: 5400, ..Default::default() };
+        assert!(link.require_totals(5400, true));
+        assert_eq!((link.consent.as_str(), link.report_from(5400), link.detail_from(5400)), (consent::BASIC, 3600, 7200));
+        assert!(!link.require_totals(5500, false), "已经设置过就不再变");
+        // 每小时改一次授权级别，合计照样连续
+        link.cursor = 10800;
+        link.consented_at = 14000;
+        assert_eq!(link.report_from(14000), 10800);
+        // 以前明确拒绝过的：改为只报合计，从下一个整点开始，不补报
+        let mut denied = PanelLink { consent: consent::DENIED.into(), consented_at: 100, cursor: 50, ..Default::default() };
+        assert!(denied.require_totals(20_000, false));
+        assert_eq!((denied.consent.as_str(), denied.report_from(20_000)), (consent::TOTAL, 21_600));
+        assert!(denied.reporting());
+        // 用户自己导入的订阅不受影响
+        let own = PanelLink { consent: consent::BASIC.into(), consented_at: 5400, ..Default::default() };
+        assert_eq!(own.report_from(5400), 7200);
     }
 
     #[tokio::test]
@@ -554,11 +694,15 @@ mod tests {
             "cat": {}, "app": {"Safari": {"up": 1, "down": 2, "conns": 1}},
             "domain": {"example.com": {"up": 1, "down": 2, "conns": 1}}
         })];
-        let basic = build_hours(&exported, consent::BASIC);
+        let basic = build_hours(&exported, consent::BASIC, 0);
         assert!(basic[0].get("domain").is_none());
         assert_eq!(basic[0]["app"]["Safari"]["down"], 2);
-        let full = build_hours(&exported, consent::FULL);
+        let full = build_hours(&exported, consent::FULL, 0);
         assert_eq!(full[0]["domain"]["example.com"]["up"], 1);
+        // 仅合计、以及早于明细授权的小时，都只有合计
+        for only_total in [build_hours(&exported, consent::TOTAL, 0), build_hours(&exported, consent::FULL, 7200)] {
+            assert_eq!(only_total[0], json!({ "h": 3600, "total": {"up": 1, "down": 2, "conns": 1} }));
+        }
     }
 
     #[test]
