@@ -128,10 +128,12 @@ export function IsolationPanel() {
   const [ports, setPorts] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
   const [dialog, setDialog] = useState<'nodes' | 'lan' | 'disable' | 'recover' | null>(null);
-  const visible = !!status && (status.available || status.enabled);
+  const visible = !!status && (status.available || status.enabled || status.installable || status.needsAuthorization);
+  // 还不能选节点
+  const setup = !!status && !status.enabled && (status.installable || status.needsAuthorization);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || setup) return;
     let live = true;
     void backend?.isolationCandidates().then((list) => {
       if (!live) return;
@@ -140,7 +142,7 @@ export function IsolationPanel() {
       setSelected((old) => old.filter((n) => ok.has(n)));
     }).catch(() => { if (live) setCandidates([]); });
     return () => { live = false; };
-  }, [backend, configRevision, visible]);
+  }, [backend, configRevision, visible, setup]);
 
   // 服务没装、平台不支持：不出现，免得看着像有这个功能
   if (!status || !visible) return null;
@@ -223,10 +225,12 @@ export function IsolationPanel() {
             )}
           </dl>
         </>
-      ) : status.needsAuthorization ? (
+      ) : setup ? (
         <div className="mt-4 space-y-3">
-          <p className="text-xs leading-5 text-muted">严格隔离会限制整台电脑的网络，第一次使用要由管理员授权当前用户。只授权一次，会弹出系统的密码窗口。</p>
-          <Button variant="primary" icon={<ShieldCheck className="size-4" />} loading={busy} onClick={() => void perform((b) => b.isolationAuthorize())}>授权使用</Button>
+          <p className="text-xs leading-5 text-muted">
+            {status.installable ? '严格隔离由一个系统服务执行，第一次使用要安装它，并授权当前用户。会弹出系统的管理员确认窗口。' : '严格隔离会限制整台电脑的网络，要由管理员授权当前用户和这个版本的程序。会弹出系统的管理员确认窗口。'}
+          </p>
+          <Button variant="primary" icon={<ShieldCheck className="size-4" />} loading={busy} onClick={() => void perform((b) => b.isolationAuthorize())}>{status.installable ? '安装隔离服务' : '授权使用'}</Button>
         </div>
       ) : (
         <div className="mt-4 space-y-4">

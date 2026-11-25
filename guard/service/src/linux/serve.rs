@@ -195,18 +195,3 @@ pub fn recover() -> i32 {
         }
     }
 }
-
-/// 界面用管理员身份转一个请求
-pub fn relay() -> i32 {
-    let mut frame = vec![];
-    if BufReader::new(std::io::stdin().lock().take(MAX_FRAME as u64 + 1)).read_until(b'\n', &mut frame).is_err() {
-        return 1;
-    }
-    match privileged(&frame) {
-        Ok(out) => i32::from(std::io::stdout().write_all(&out).is_err()),
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
-}

@@ -33,6 +33,8 @@ export interface IsolationStatus {
   otherOwner: boolean;
   /** 服务在，但当前用户还没有得到管理员授权 */
   needsAuthorization: boolean;
+  /** 服务还没装，可以请管理员安装 */
+  installable: boolean;
   phase: 'idle' | 'arming' | 'blocked' | 'activating' | 'active' | 'disabling' | 'removing';
   guard: 'off' | 'confirmed' | 'unconfirmed';
   capture: 'off' | 'ready' | 'broken';

@@ -39,8 +39,8 @@ impl Transport for InProcess {
             _ => Ok(reply),
         }
     }
-    fn exchange_elevated(&self, frame: &[u8], timeout: Duration) -> Result<Vec<u8>, TransportError> {
-        self.exchange(frame, timeout)
+    fn recover(&self) -> Result<(), TransportError> {
+        transport::recover_by_frame(self)
     }
 }
 

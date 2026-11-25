@@ -524,7 +524,7 @@ export function createMockBackend(): Backend {
   const publishProtection = () => emit('protection-changed', protectionView());
   // 预览严格隔离的各种状态：地址加 ?mock&isolation=active|failed|blocked|traffic|unconfirmed|unknown
   let isolation: IsolationStatus = {
-    available: true, reason: null, enabled: false, unknown: false, otherOwner: false, needsAuthorization: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', uptimeSeconds: 0,
+    available: true, reason: null, enabled: false, unknown: false, otherOwner: false, needsAuthorization: false, installable: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', uptimeSeconds: 0,
     nodes: [], lanPorts: [], notAfter: null, suspended: null, suspendReason: null, running: null, last: null, error: null, usageUp: 0, usageDown: 0,
     coverage: { runtime: true, boot: false, networkChange: true, sleep: false }, maxNodes: 8, defaultLanPorts: [22, 3389, 5900],
   };
@@ -538,6 +538,7 @@ export function createMockBackend(): Backend {
     if (isolationScene === 'blocked') isolation = { ...isolation, phase: 'blocked', capture: 'broken', proxy: 'unknown', error: '隔离内核没能启动' };
     if (isolationScene === 'traffic') isolation = { ...isolation, phase: 'blocked', capture: 'broken', proxy: 'unknown', suspended: 'traffic', suspendReason: '流量已用完，代理已暂停，约 5 小时后自动恢复' };
     if (isolationScene === 'authorize') isolation = { ...isolation, enabled: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', nodes: [], lanPorts: [], notAfter: null, usageUp: 0, usageDown: 0, needsAuthorization: true };
+    if (isolationScene === 'install') isolation = { ...isolation, available: false, reason: '隔离服务没有安装', installable: true, enabled: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', nodes: [], lanPorts: [], notAfter: null, usageUp: 0, usageDown: 0 };
     if (isolationScene === 'unconfirmed') isolation = { ...isolation, guard: 'unconfirmed', error: '系统规则对不上，防直连未确认' };
     if (isolationScene === 'unknown') isolation = { ...isolation, available: false, reason: '联系不上隔离服务', unknown: true, guard: 'unconfirmed', capture: 'broken', proxy: 'unknown' };
   }
@@ -620,7 +621,7 @@ export function createMockBackend(): Backend {
       return view;
     },
     isolationDisable: () => isolationSteps('disable', ['停止隔离代理，还原路由和 DNS', '确认普通设置', '移除阻断规则'], { enabled: false, unknown: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', nodes: [], lanPorts: [], suspended: null, suspendReason: null, notAfter: null, error: null }),
-    isolationAuthorize: () => isolationSteps('authorize', ['等待管理员授权'], { needsAuthorization: false }),
+    isolationAuthorize: () => isolationSteps('authorize', ['等待管理员授权'], { needsAuthorization: false, installable: false, available: true, reason: null }),
     isolationRetry: () => isolationSteps('retry', ['启动隔离内核', '检测出网'], isolated(isolation.nodes, isolation.lanPorts)),
     isolationSetNodes: (nodes) => isolationSteps('nodes', ['检查节点', '切换节点'], { nodes }),
     isolationSetLan: (ports) => isolationSteps('lan', ['更新局域网放行'], { lanPorts: ports }),

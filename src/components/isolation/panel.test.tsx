@@ -11,7 +11,7 @@ import { IsolationPanel } from './panel';
 
 const initial = useApp.getState();
 const off: IsolationStatus = {
-  available: true, reason: null, enabled: false, unknown: false, otherOwner: false, needsAuthorization: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', uptimeSeconds: 0,
+  available: true, reason: null, enabled: false, unknown: false, otherOwner: false, needsAuthorization: false, installable: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', uptimeSeconds: 0,
   nodes: [], lanPorts: [], notAfter: null, suspended: null, suspendReason: null, running: null, last: null, error: null, usageUp: 0, usageDown: 0,
   coverage: { runtime: true, boot: true, networkChange: true, sleep: true }, maxNodes: 2, defaultLanPorts: [22, 5900],
 };
@@ -41,7 +41,7 @@ async function show(status: IsolationStatus, methods: Record<string, unknown> = 
   } as typeof backend;
   useApp.setState({ ...initial, backend: backend as unknown as Backend, isolation: status, isolationAt: Date.now() }, true);
   const view = render(<IsolationPanel />);
-  if (status.available || status.enabled) await waitFor(() => expect(backend.isolationCandidates).toHaveBeenCalled());
+  if ((status.available || status.enabled) && !status.needsAuthorization) await waitFor(() => expect(backend.isolationCandidates).toHaveBeenCalled());
   return view;
 }
 const text = () => screen.getByTestId('isolation-summary').textContent;
@@ -92,6 +92,14 @@ describe('严格隔离面板', () => {
     await show({ ...off, needsAuthorization: true });
     expect(screen.queryByRole('button', { name: '开启严格隔离' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '授权使用' }));
+    await waitFor(() => expect(backend.isolationAuthorize).toHaveBeenCalledOnce());
+    await screen.findByRole('button', { name: '开启严格隔离' });
+  });
+
+  it('服务没装但带着安装文件：可以安装', async () => {
+    await show({ ...off, available: false, reason: '隔离服务没有安装', installable: true });
+    expect(screen.queryByRole('button', { name: '开启严格隔离' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '安装隔离服务' }));
     await waitFor(() => expect(backend.isolationAuthorize).toHaveBeenCalledOnce());
     await screen.findByRole('button', { name: '开启严格隔离' });
   });

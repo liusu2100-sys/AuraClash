@@ -9,8 +9,8 @@ use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNE
 use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
 
-/// 归系统所有，客户端靠这个认服务。登录用户能读写，但不能再建同名管道（不给 0x4）
-const SDDL: &str = "O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)";
+/// 归管理员组所有，普通程序建不出这样的管道，客户端靠这个认服务。登录用户能读写，但不能再建同名管道（不给 0x4）
+const SDDL: &str = "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;AU)";
 const INSTANCES: u32 = 16;
 const BUFFER: u32 = 64 * 1024;
 

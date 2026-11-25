@@ -227,8 +227,10 @@ pub struct View {
     /// 上次知道是开着的，现在联系不上服务
     pub unknown: bool,
     pub other_owner: bool,
-    /// 服务在，但当前用户还没有得到管理员授权
+    /// 服务在，但当前用户还没有得到管理员授权（Windows 上程序更新后也要重新授权）
     pub needs_authorization: bool,
+    /// 服务还没装，程序里带着，可以请管理员安装
+    pub installable: bool,
     pub phase: Phase,
     pub guard: Guard,
     pub capture: Capture,
@@ -334,7 +336,8 @@ impl IsolationRuntime {
             enabled: active,
             unknown,
             other_owner: s.other_owner,
-            needs_authorization: i.reachable && s.supported && !s.authorized,
+            needs_authorization: i.reachable && !s.authorized,
+            installable: !i.installed && self.transport.as_ref().is_some_and(|t| t.installable()),
             phase: s.phase,
             // 联系不上时不拿旧的结论当证据
             guard: if unknown { Guard::Unconfirmed } else { s.guard },
@@ -359,11 +362,11 @@ impl IsolationRuntime {
 
     // —— 和服务通信 ——
 
-    async fn send(&self, request: &Request, timeout: Duration, elevated: bool) -> Result<Response, Fault> {
+    async fn send(&self, request: &Request, timeout: Duration) -> Result<Response, Fault> {
         let transport = self.transport.clone().ok_or(Fault::Missing)?;
         let mut frame = serde_json::to_vec(request).map_err(|_| Fault::Local("请求编码失败".into()))?;
         frame.push(b'\n');
-        let reply = tokio::task::spawn_blocking(move || if elevated { transport.exchange_elevated(&frame, timeout) } else { transport.exchange(&frame, timeout) })
+        let reply = tokio::task::spawn_blocking(move || transport.exchange(&frame, timeout))
             .await
             .map_err(|_| Fault::NoAnswer("请求中断".into()))?
             .map_err(|e| match e {
@@ -379,14 +382,13 @@ impl IsolationRuntime {
 
     /// 写操作：没收到应答就用同一个编号重发，服务只会执行一次。
     async fn write(&self, action: Action) -> Result<Response, Fault> {
-        let elevated = matches!(action, Action::Recover {});
         let request = Request { version: PROTOCOL, operation_id: uuid::Uuid::new_v4().simple().to_string(), action };
         let mut last = Fault::Missing;
         for attempt in 0..RESEND {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-            match self.send(&request, WRITE_TIMEOUT, elevated).await {
+            match self.send(&request, WRITE_TIMEOUT).await {
                 Ok(r) if r.operation_id == request.operation_id => {
                     self.accept(r.status.clone(), None);
                     return if r.ok { Ok(r) } else { Err(Fault::Refused(r.error.unwrap_or(Code::RequestInvalid.into()))) };
@@ -441,7 +443,7 @@ impl IsolationRuntime {
     async fn refresh(&self) -> Result<Status, Fault> {
         let request = Request { version: PROTOCOL, operation_id: String::new(), action: Action::Status {} };
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
-        match self.send(&request, STATUS_TIMEOUT, false).await {
+        match self.send(&request, STATUS_TIMEOUT).await {
             Ok(r) => {
                 self.accept(r.status.clone(), Some(sequence));
                 Ok(r.status)
@@ -1101,7 +1103,7 @@ pub async fn isolation_set_lan(app: AppHandle, ports: Vec<u16>) -> Result<View, 
     .await
 }
 
-/// 请管理员授权当前用户使用隔离
+/// 请管理员安装隔离服务、授权当前用户
 #[tauri::command]
 pub async fn isolation_authorize(app: AppHandle) -> Result<View, String> {
     run(&app, "authorize", async {
@@ -1109,11 +1111,15 @@ pub async fn isolation_authorize(app: AppHandle) -> Result<View, String> {
         iso.step("等待管理员授权");
         emit(&app);
         let transport = iso.transport.clone().ok_or(Fault::Missing)?;
-        tokio::task::spawn_blocking(move || transport.authorize()).await.map_err(|_| Fault::Local("授权没有完成".into()))??;
-        if !iso.refresh().await?.authorized {
-            return Err("授权没有生效，请确认用的是安装版的 AuraClash".into());
+        tokio::task::spawn_blocking(move || transport.setup()).await.map_err(|_| Fault::Local("授权没有完成".into()))??;
+        // 刚装好的服务要一会儿才应答
+        for _ in 0..20 {
+            if iso.refresh().await.is_ok_and(|s| s.authorized) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        Ok(())
+        Err("授权没有生效，请确认用的是安装版的 AuraClash".into())
     })
     .await
 }
@@ -1124,16 +1130,21 @@ pub async fn isolation_recover(app: AppHandle) -> Result<View, String> {
     run(&app, "recover", async {
         let iso = &app.state::<AppState>().isolation;
         iso.step("移除阻断规则，还原网络设置");
-        match iso.write(Action::Recover {}).await {
+        let result = match iso.transport.clone() {
+            Some(t) => tokio::task::spawn_blocking(move || t.recover()).await.map_err(|_| Fault::Local("恢复没有完成".into()))?,
+            None => Err(TransportError::Missing),
+        };
+        match result {
             // 服务已经卸载，没有什么可移除的：只清掉本机的记录
-            Err(Fault::Missing) => {
+            Err(TransportError::Missing) => {
                 iso.inner.lock().unwrap().record.armed = false;
                 after_disable(&app).await;
                 Ok(())
             }
-            result => {
+            Err(TransportError::Failed(why)) => Err(Fault::Local(why)),
+            Ok(()) => {
                 after_disable(&app).await;
-                result.map(|_| ())
+                Ok(())
             }
         }
     })

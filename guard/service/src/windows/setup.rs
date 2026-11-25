@@ -85,7 +85,7 @@ fn install_inner(args: &[String]) -> Result<(), String> {
 fn make_program_dir(dir: &Path) -> Result<(), String> {
     if fs::symlink_metadata(dir).is_err() {
         // 归管理员所有，普通用户只读和执行
-        let sd = security::Descriptor::parse("O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)").ok_or("安全描述符无效")?;
+        let sd = security::Descriptor::parse("O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)").ok_or("安全描述符无效")?;
         let attributes = sd.attributes();
         if unsafe { windows_sys::Win32::Storage::FileSystem::CreateDirectoryW(wide(&dir.to_string_lossy()).as_ptr(), &attributes) } == 0 {
             return Err(format!("建不了 {}", dir.display()));

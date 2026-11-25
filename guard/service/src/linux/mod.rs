@@ -34,7 +34,6 @@ pub fn main(args: &[String]) -> i32 {
     match command {
         "run" => serve::run(),
         "recover" => serve::recover(),
-        "relay" => serve::relay(),
         "authorize" => auth::authorize(),
         // 安装包用：隔离开着返回 0
         "enabled" => i32::from(!journal::exists()),
@@ -43,7 +42,7 @@ pub fn main(args: &[String]) -> i32 {
             0
         }
         _ => {
-            eprintln!("用法：aura-isolation run | recover | relay | authorize | enabled | version");
+            eprintln!("用法：aura-isolation run | recover | authorize | enabled | version");
             2
         }
     }
