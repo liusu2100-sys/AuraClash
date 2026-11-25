@@ -552,7 +552,9 @@ pub fn spawn_monitor(app: AppHandle) {
 mod tests {
     use super::*;
     use crate::{settings::Settings, state::Dirs};
+    #[cfg(unix)]
     use std::sync::{Arc, atomic::AtomicU8};
+    #[cfg(unix)]
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn fixture() -> (BuildOutput, Record) {
@@ -742,9 +744,11 @@ mod tests {
         assert!(ProtectionRuntime::load(&root).enabled());
         fs::remove_dir_all(root).unwrap();
     }
+    #[cfg(unix)]
     fn validate_without_process(state: &AppState) -> Result<(), String> { core::build(state, None).map(|_| ()) }
 
     // The local server stands in for the core. No proxy, route, TUN or firewall APIs are used.
+    #[cfg(unix)]
     async fn mock_core(root: PathBuf, failure: Arc<AtomicU8>) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -778,6 +782,7 @@ mod tests {
         });
         port
     }
+    #[cfg(unix)]
     async fn state_with_fake_core(failure: Arc<AtomicU8>) -> (AppState, PathBuf) {
         let root = home();
         let port = mock_core(root.clone(), failure).await;
@@ -785,10 +790,8 @@ mod tests {
         let text = "proxies:\n- {name: A, type: ss, server: node.invalid, port: 443, cipher: aes-128-gcm, password: private}\nproxy-groups:\n- {name: Proxy, type: select, proxies: [A]}\nrules:\n- MATCH,Proxy\n";
         fs::write(state.dirs.profile_file("p"), text).unwrap();
         state.save_settings(Settings { active_profile: Some("p".into()), mixins: vec![], mode: "global".into(), controller_port: port, aura_port: port, ..state.settings() }).unwrap();
-        #[cfg(unix)] {
-            let child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
-            *state.core.lock().unwrap() = Some(child);
-        }
+        let child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        *state.core.lock().unwrap() = Some(child);
         (state, root)
     }
     #[tokio::test]

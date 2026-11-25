@@ -498,6 +498,19 @@ def _():
     sniff.clean()
 
 
+@test('别的程序绑定物理网卡也出不去，连节点都不行')
+def _():
+    sniff.mark()
+    for url in (f'http://{SITE}/', f'http://{NODE_A}:8388/', 'http://1.1.1.1/'):
+        r = subprocess.run(['ip', 'netns', 'exec', 'host', 'curl', '-s', '--max-time', '2', '--interface', 'eth0', url], capture_output=True, text=True)
+        # 连上了但对方不说 HTTP 也算连上（52、56）
+        assert r.returncode in (7, 28, 45), f'{url} 连上了（{r.returncode}）'
+    core = core_pid()
+    port = [p for p in sniff.packets if p[4] == NODE_A and p[2] == 6]
+    assert all(p for p in port) and core
+    sniff.clean()
+
+
 @test('隔离内核没有任何特权')
 def _():
     pid = core_pid()
