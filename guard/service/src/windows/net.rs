@@ -1,15 +1,15 @@
 //! 现在的网络：能出公网的网卡、直连的私有网段，以及会冲突的东西。
 
-use super::{from_wide, wide, TUN};
+use super::{from_wide, TUN};
 use crate::wfp::luid_name;
 use aura_guard::policy::{Network, Prefix, Uplink};
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BUFFER_OVERFLOW, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    ConvertInterfaceAliasToLuid, GetAdaptersAddresses, GetBestRoute2, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2,
+    GetAdaptersAddresses, GetBestRoute2, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2,
 };
-use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
+use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN, SOCKADDR_INET};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 
@@ -100,9 +100,9 @@ pub fn tun() -> Option<u64> {
     adapters().into_iter().find(|a| a.alias == TUN && a.up && !a.addresses.is_empty()).map(|a| a.luid)
 }
 
+/// 只看真的在的网卡。按名字查编号的接口会把已经移除、系统还记着的也算上
 pub fn tun_present() -> bool {
-    let mut luid: NET_LUID_LH = unsafe { std::mem::zeroed() };
-    unsafe { ConvertInterfaceAliasToLuid(wide(TUN).as_ptr(), &mut luid) == 0 }
+    adapters().iter().any(|a| a.alias == TUN)
 }
 
 pub fn tun_address() -> Option<Ipv4Addr> {

@@ -172,7 +172,7 @@ class Capture:
         sh('pktmon filter add leak -p 9999')
         if os.path.exists(WORK + r'\cap.etl'):
             os.remove(WORK + r'\cap.etl')
-        sh(rf'pktmon start --capture --comp nics --pkt-size 96 -f {WORK}\cap.etl')
+        sh(rf'pktmon start --capture --pkt-size 96 -f {WORK}\cap.etl')
         return self
 
     def __exit__(self, *a):
@@ -181,6 +181,7 @@ class Capture:
         sh('pktmon filter remove', check=False)
         text = open(WORK + r'\cap.txt', encoding='utf-8', errors='replace').read() if os.path.exists(WORK + r'\cap.txt') else ''
         # 虚拟网卡上的包不算，它是要进隔离内核的：只看源地址是物理网卡地址的
+        self.text = text
         self.lines = [l for l in text.splitlines() if '9999' in l]
         self.leaks = [l for l in self.lines if ETH in l]
 
@@ -266,7 +267,7 @@ def _():
 def _():
     with Capture() as c, Noise():
         time.sleep(2)
-    assert c.leaks, f'抓包没看到 {c.lines[:3]} {sh(chr(34) + "pktmon" + chr(34) + " list", check=False)[:600]}'
+    assert c.leaks, f'抓包没看到 {c.lines[:3]} 共 {len(c.text.splitlines())} 行 {c.text[:1500]}'
 
 
 print('=== 阻断', flush=True)
