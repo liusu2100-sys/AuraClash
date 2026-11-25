@@ -39,6 +39,9 @@ impl<P: Platform> Service<P> {
             let status = self.status(caller);
             return Response { version: PROTOCOL, ok: true, operation_id: request.operation_id.clone(), error: None, plan: None, status };
         }
+        if !caller.allowed && !caller.admin {
+            return self.refuse(request.operation_id.clone(), Code::CallerDenied.into(), caller);
+        }
         if !valid_operation_id(&request.operation_id) {
             return self.refuse(String::new(), Failure::with(Code::RequestInvalid, "operationId"), caller);
         }

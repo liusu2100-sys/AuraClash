@@ -1,0 +1,36 @@
+[Unit]
+Description=AuraClash 严格隔离
+DefaultDependencies=no
+RequiresMountsFor=/usr /var/lib /run
+# 系统自带的防火墙先加载，免得它清空规则；网络在阻断重建之后才起来
+After=local-fs.target systemd-sysctl.service nftables.service
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=notify
+# 上次开着隔离、规则又不在（例如刚开机），先装上全断的静态规则，程序起不来也不会放开
+ExecStartPre=/bin/sh -c 'test ! -e /var/lib/aura-isolation/journal.json || nft list table inet aura_isolation >/dev/null 2>&1 || nft -f /usr/libexec/aura-isolation/sealed.nft'
+ExecStart=/usr/libexec/aura-isolation/aura-isolation run
+Restart=always
+RestartSec=1
+TimeoutStartSec=30
+# 停服务只停隔离内核，阻断规则留着
+KillMode=mixed
+RuntimeDirectory=aura-isolation
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=restart
+StateDirectory=aura-isolation
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes
+ProtectKernelModules=no
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_KILL CAP_SYS_PTRACE
+
+[Install]
+WantedBy=multi-user.target

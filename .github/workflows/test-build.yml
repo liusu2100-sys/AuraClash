@@ -1,6 +1,6 @@
 name: 测试版构建
 
-# 推送 test/ 开头的分支时，在 Linux 和 Windows 上跑测试并打出安装包，放在这次运行的 Artifacts 里，不发版。
+# 推送 test/ 开头的分支时，在 Linux 和 Windows 上跑测试并打出安装包，放进草稿发布 test-isolation（不公开，不占 Artifacts 额度）。
 # macOS 在开发机上测，这里不跑（私有仓库的 macOS 分钟数按 10 倍算）。
 on:
   push:
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   test:
@@ -40,6 +40,7 @@ jobs:
           workspaces: |
             src-tauri
             guard
+            guard/service
       - name: 安装 Linux 依赖
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
@@ -56,6 +57,14 @@ jobs:
       - name: 隔离引擎
         working-directory: guard
         run: cargo test --locked --features fake && cargo clippy --locked --all-targets --features fake -- -D warnings
+      - name: 隔离服务
+        working-directory: guard/service
+        run: cargo test --locked && cargo clippy --locked --all-targets -- -D warnings
+      - name: 隔离服务的系统测试（真实 nftables、TUN、路由，都在容器的网络命名空间里）
+        if: runner.os == 'Linux'
+        run: |
+          (cd guard/service && cargo build --locked --release --features test-hooks --target-dir target/hooks)
+          guard/service/tests/netns/run.sh guard/service/target/hooks/release/aura-isolation src-tauri/binaries/aura-core-x86_64-unknown-linux-gnu
       - name: 客户端测试
         working-directory: src-tauri
         run: cargo test --locked
@@ -63,7 +72,18 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings && cargo clippy --locked --all-targets --features isolation-test -- -D warnings
 
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 准备草稿发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view test-isolation >/dev/null 2>&1 || gh release create test-isolation --draft --prerelease --title '测试版（不发布）' --notes '测试分支自动构建的安装包，只给自己测试用。'
+
   package:
+    needs: draft
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +111,9 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            guard/service
           key: package
       - name: 安装 Linux 依赖
         if: runner.os == 'Linux'
@@ -102,34 +124,33 @@ jobs:
         env:
           TAURI_TARGET_TRIPLE: ${{ matrix.target }}
       - name: 打包
-        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: AuraClash-${{ matrix.bundles }}-x64
-          path: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb
-            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe
-          if-no-files-found: error
-          retention-days: 14
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            (cd guard/service && cargo build --locked --release)
+            extra=(--config src-tauri/tauri.isolation.conf.json)
+          fi
+          npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${extra[@]}"
+      - name: 上传到草稿发布
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s globstar nullglob
+          files=(src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe)
+          [ ${#files[@]} -gt 0 ] || { echo 没有安装包; exit 1; }
+          gh release upload test-isolation "${files[@]}" --clobber
 
-  # 在真正的 Debian 13 里装一遍：依赖装得上、内核能跑
+  # 在带 systemd 的 Debian 13 里装一遍：安装、开机自启、授权、升级、隔离开着时卸载
   install-debian13:
     needs: package
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: AuraClash-deb-x64
-          path: deb
-      - name: 在 Debian 13 容器里安装
-        run: |
-          DEB=$(find deb -name '*.deb' | head -1)
-          cp "$DEB" app.deb
-          docker run --rm -v "$PWD/app.deb:/app.deb:ro" debian:13 bash -ec '
-            apt-get update -q >/dev/null
-            apt-get install -y -q /app.deb >/dev/null
-            dpkg -L aura-clash 2>/dev/null | grep -E "/usr/bin/" || dpkg -c /app.deb | grep usr/bin
-            /usr/bin/aura-core -v
-            ldd /usr/bin/auraclash | grep -i "not found" && exit 1 || echo 依赖齐全
-          '
+      - uses: actions/checkout@v7
+      - name: 下载刚打的安装包
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download test-isolation --pattern '*.deb' --dir deb --clobber
+      - name: 在 Debian 13 容器里安装和卸载
+        run: guard/service/tests/deb/run.sh "$(find deb -name '*.deb' | head -1)"

@@ -251,6 +251,8 @@ pub struct Status {
     pub error: Option<Failure>,
     /// 保护属于本机另一个用户
     pub other_owner: bool,
+    /// 调用方能不能操作。不能时要先由管理员授权
+    pub authorized: bool,
     /// 哪些能力在这个平台上验收过。没验收的界面要写明
     pub coverage: Coverage,
 }

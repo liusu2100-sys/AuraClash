@@ -31,6 +31,8 @@ export interface IsolationStatus {
   /** 上次知道是开着的，现在联系不上服务 */
   unknown: boolean;
   otherOwner: boolean;
+  /** 服务在，但当前用户还没有得到管理员授权 */
+  needsAuthorization: boolean;
   phase: 'idle' | 'arming' | 'blocked' | 'activating' | 'active' | 'disabling' | 'removing';
   guard: 'off' | 'confirmed' | 'unconfirmed';
   capture: 'off' | 'ready' | 'broken';

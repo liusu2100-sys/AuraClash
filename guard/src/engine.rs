@@ -30,6 +30,8 @@ const USAGE_SAVE: u64 = 60;
 pub struct Caller {
     pub uid: u32,
     pub admin: bool,
+    /// 管理员授权过、身份核验过。没有的只能查状态
+    pub allowed: bool,
 }
 
 struct Plan {
@@ -711,7 +713,7 @@ impl<P: Platform> Engine<P> {
             }
             Phase::Idle => {}
             Phase::Disabling => {
-                if self.check_rules().is_err() {
+                if self.check_rules().is_err() || self.network_moved() {
                     let _ = self.seal();
                 }
             }
@@ -755,6 +757,11 @@ impl<P: Platform> Engine<P> {
             if self.active_since.is_some_and(|t| clock.mono >= t + RESTART_RESET) {
                 self.restarts = 0;
             }
+        } else if self.network_moved() {
+            // 阻断着也要跟着网络变：网桥接上了外部网卡、换了网段，放行范围都不一样了
+            if let Err(e) = self.seal() {
+                self.error = Some(e);
+            }
         } else if self.next_restart.is_some_and(|t| clock.mono >= t) {
             self.next_restart = None;
             if let Err(e) = self.activate() {
@@ -769,6 +776,10 @@ impl<P: Platform> Engine<P> {
                 let _ = self.commit(Journal { seen: self.now(), ..j });
             }
         }
+    }
+
+    fn network_moved(&mut self) -> bool {
+        self.platform.network().is_ok_and(|n| Some(&n) != self.network.as_ref())
     }
 
     /// 换了网卡、网段：局域网回包的范围要跟着变，路由要重新接管。
@@ -995,6 +1006,7 @@ impl<P: Platform> Engine<P> {
             last_operation_id: self.last_operation.clone(),
             error: self.error.clone(),
             other_owner: false,
+            authorized: false,
             coverage: self.platform.coverage(),
         };
         *self.mirror.lock().unwrap() = Mirror {
@@ -1015,8 +1027,9 @@ impl Mirror {
     pub fn view(&self, caller: Caller, mono: u64) -> Status {
         let mut s = self.status.clone();
         if self.owner.is_some_and(|o| o != caller.uid) && !caller.admin {
-            return Status { supported: s.supported, phase: s.phase, guard: s.guard, other_owner: true, coverage: s.coverage, ..Status::default() };
+            return Status { supported: s.supported, phase: s.phase, guard: s.guard, other_owner: true, authorized: caller.allowed, coverage: s.coverage, ..Status::default() };
         }
+        s.authorized = caller.allowed || caller.admin;
         s.uptime_seconds = self.active_since.map_or(0, |t| mono.saturating_sub(t));
         if let (Some(r), Some(t)) = (s.running.as_mut(), self.started) {
             r.elapsed_seconds = mono.saturating_sub(t);

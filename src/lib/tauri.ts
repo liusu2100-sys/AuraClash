@@ -97,6 +97,7 @@ export async function createTauriBackend(): Promise<Backend> {
     isolationCandidates: () => invoke('isolation_candidates'),
     isolationEnable: (nodes, lanPorts, consent) => invoke('isolation_enable', { nodes, lanPorts, consent }),
     isolationDisable: () => invoke('isolation_disable'),
+    isolationAuthorize: () => invoke('isolation_authorize'),
     isolationRetry: () => invoke('isolation_retry'),
     isolationSetNodes: (nodes) => invoke('isolation_set_nodes', { nodes }),
     isolationSetLan: (ports) => invoke('isolation_set_lan', { ports }),

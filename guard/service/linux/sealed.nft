@@ -1,0 +1,7 @@
+# 开机时 aura-isolation 服务起来之前的阻断。只有上次开着隔离、规则又不在时才会加载。
+add table inet aura_isolation
+add chain inet aura_isolation output { type filter hook output priority 100; policy drop; }
+add chain inet aura_isolation forward { type filter hook forward priority 100; policy drop; }
+flush chain inet aura_isolation output
+flush chain inet aura_isolation forward
+add rule inet aura_isolation output oifname "lo" accept

@@ -11,7 +11,7 @@ import { IsolationPanel } from './panel';
 
 const initial = useApp.getState();
 const off: IsolationStatus = {
-  available: true, reason: null, enabled: false, unknown: false, otherOwner: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', uptimeSeconds: 0,
+  available: true, reason: null, enabled: false, unknown: false, otherOwner: false, needsAuthorization: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', uptimeSeconds: 0,
   nodes: [], lanPorts: [], notAfter: null, suspended: null, suspendReason: null, running: null, last: null, error: null, usageUp: 0, usageDown: 0,
   coverage: { runtime: true, boot: true, networkChange: true, sleep: true }, maxNodes: 2, defaultLanPorts: [22, 5900],
 };
@@ -33,6 +33,7 @@ async function show(status: IsolationStatus, methods: Record<string, unknown> = 
     isolationEnable: set(on),
     isolationDisable: set(off),
     isolationRetry: set(on),
+    isolationAuthorize: set(off),
     isolationSetNodes: set({ ...on, nodes: ['JP-01'] }),
     isolationSetLan: set({ ...on, lanPorts: [] }),
     isolationRecover: set(off),
@@ -85,6 +86,14 @@ describe('严格隔离面板', () => {
     const { container } = await show({ ...off, available: false, reason: '这个版本还没有提供隔离服务' });
     expect(container.textContent).toBe('');
     expect(backend.isolationCandidates).not.toHaveBeenCalled();
+  });
+
+  it('没有授权时先要管理员授权，授权后才能选节点', async () => {
+    await show({ ...off, needsAuthorization: true });
+    expect(screen.queryByRole('button', { name: '开启严格隔离' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '授权使用' }));
+    await waitFor(() => expect(backend.isolationAuthorize).toHaveBeenCalledOnce());
+    await screen.findByRole('button', { name: '开启严格隔离' });
   });
 
   it('要选节点、要确认才能开，不能用的节点选不了并说明原因', async () => {

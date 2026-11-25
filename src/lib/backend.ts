@@ -62,6 +62,8 @@ export interface Backend {
   isolationCandidates(): Promise<IsolationCandidate[]>;
   isolationEnable(nodes: string[], lanPorts: number[], consent: boolean): Promise<IsolationStatus>;
   isolationDisable(): Promise<IsolationStatus>;
+  /** 请管理员授权当前用户，会弹出系统的授权窗口 */
+  isolationAuthorize(): Promise<IsolationStatus>;
   isolationRetry(): Promise<IsolationStatus>;
   isolationSetNodes(nodes: string[]): Promise<IsolationStatus>;
   isolationSetLan(ports: number[]): Promise<IsolationStatus>;

@@ -8,7 +8,10 @@ import { passwordStrength, STRENGTH_LABEL } from '../../lib/account';
 /** 手机键盘弹出后，把正在输入的框滚到可见位置 */
 export const revealOnFocus = (e: FocusEvent<HTMLInputElement>) => {
   const el = e.currentTarget;
-  setTimeout(() => el.scrollIntoView({ block: 'center', behavior: 'smooth' }), 250);
+  setTimeout(() => {
+    // 这段时间里对话框可能已经关了
+    if (el.isConnected) el.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, 250);
 };
 
 interface PasswordProps {

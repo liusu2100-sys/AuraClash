@@ -89,7 +89,7 @@ mod unix {
             self.refresh();
             // 真实服务里只有安装程序以管理员身份调用的入口能恢复，这里放开给测试
             let admin = serde_json::from_slice::<Request>(&line).is_ok_and(|r| matches!(r.action, Action::Recover {}));
-            let out = self.service.handle_frame(&line, Caller { uid: unsafe { getuid() }, admin });
+            let out = self.service.handle_frame(&line, Caller { uid: unsafe { getuid() }, admin, allowed: true });
             self.save();
             let _ = (&stream).write_all(&out);
         }

@@ -33,7 +33,7 @@ impl Transport for InProcess {
         if let Some(Fail::Before) = fail {
             return Err(TransportError::Failed("测试".into()));
         }
-        let reply = self.service.handle_frame(frame, Caller { uid: 501, admin: matches!(request.action, Action::Recover {}) });
+        let reply = self.service.handle_frame(frame, Caller { uid: 501, admin: matches!(request.action, Action::Recover {}), allowed: true });
         match fail {
             Some(Fail::After) => Err(TransportError::Failed("测试".into())),
             _ => Ok(reply),
@@ -294,9 +294,9 @@ fn socket_transport_checks_owner_and_frame() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("s");
     let short = Duration::from_millis(300);
-    assert_eq!(Socket::new(path.clone(), current_uid()).exchange(b"x\n", short), Err(TransportError::Missing));
+    assert_eq!(Socket::new(path.clone(), current_uid(), true).exchange(b"x\n", short), Err(TransportError::Missing));
     std::fs::write(&path, "").unwrap();
-    assert!(matches!(Socket::new(path.clone(), current_uid()).exchange(b"x\n", short), Err(TransportError::Failed(_))), "普通文件不算");
+    assert!(matches!(Socket::new(path.clone(), current_uid(), true).exchange(b"x\n", short), Err(TransportError::Failed(_))), "普通文件不算");
     std::fs::remove_file(&path).unwrap();
     let listener = UnixListener::bind(&path).unwrap();
     std::thread::spawn(move || {
@@ -314,9 +314,9 @@ fn socket_transport_checks_owner_and_frame() {
             }
         }
     });
-    assert_eq!(Socket::new(path.clone(), current_uid()).exchange(b"x\n", short), Ok(b"ok\n".to_vec()));
-    assert!(matches!(Socket::new(path.clone(), current_uid()).exchange(b"x\n", short), Err(TransportError::Failed(_))), "应答不完整");
-    assert!(matches!(Socket::new(path.clone(), current_uid()).exchange(b"x\n", short), Err(TransportError::Failed(_))), "超时");
-    assert!(matches!(Socket::new(path.clone(), current_uid() + 1).exchange(b"x\n", short), Err(TransportError::Failed(e)) if e.contains("身份")));
+    assert_eq!(Socket::new(path.clone(), current_uid(), true).exchange(b"x\n", short), Ok(b"ok\n".to_vec()));
+    assert!(matches!(Socket::new(path.clone(), current_uid(), true).exchange(b"x\n", short), Err(TransportError::Failed(_))), "应答不完整");
+    assert!(matches!(Socket::new(path.clone(), current_uid(), true).exchange(b"x\n", short), Err(TransportError::Failed(_))), "超时");
+    assert!(matches!(Socket::new(path.clone(), current_uid() + 1, true).exchange(b"x\n", short), Err(TransportError::Failed(e)) if e.contains("身份")));
     let _ = std::fs::remove_dir_all(dir);
 }

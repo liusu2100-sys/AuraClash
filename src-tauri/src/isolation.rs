@@ -227,6 +227,8 @@ pub struct View {
     /// 上次知道是开着的，现在联系不上服务
     pub unknown: bool,
     pub other_owner: bool,
+    /// 服务在，但当前用户还没有得到管理员授权
+    pub needs_authorization: bool,
     pub phase: Phase,
     pub guard: Guard,
     pub capture: Capture,
@@ -332,6 +334,7 @@ impl IsolationRuntime {
             enabled: active,
             unknown,
             other_owner: s.other_owner,
+            needs_authorization: i.reachable && s.supported && !s.authorized,
             phase: s.phase,
             // 联系不上时不拿旧的结论当证据
             guard: if unknown { Guard::Unconfirmed } else { s.guard },
@@ -722,6 +725,9 @@ async fn enable(app: &AppHandle, names: &[String], lan_ports: Vec<u16>, consent:
     if !status.supported {
         return Err(Fault::Refused(Code::PlatformUnsupported.into()));
     }
+    if !status.authorized {
+        return Err("请先由管理员授权当前用户使用隔离".into());
+    }
     if state.protection.enabled() {
         return Err("请先关闭 Claude 专用线路，再开启严格隔离".into());
     }
@@ -1091,6 +1097,23 @@ pub async fn isolation_set_lan(app: AppHandle, ports: Vec<u16>) -> Result<View, 
         iso.step("更新局域网放行");
         iso.refresh().await?;
         iso.update(Change::Lan { lan: LanInput { ports } }).await
+    })
+    .await
+}
+
+/// 请管理员授权当前用户使用隔离
+#[tauri::command]
+pub async fn isolation_authorize(app: AppHandle) -> Result<View, String> {
+    run(&app, "authorize", async {
+        let iso = &app.state::<AppState>().isolation;
+        iso.step("等待管理员授权");
+        emit(&app);
+        let transport = iso.transport.clone().ok_or(Fault::Missing)?;
+        tokio::task::spawn_blocking(move || transport.authorize()).await.map_err(|_| Fault::Local("授权没有完成".into()))??;
+        if !iso.refresh().await?.authorized {
+            return Err("授权没有生效，请确认用的是安装版的 AuraClash".into());
+        }
+        Ok(())
     })
     .await
 }

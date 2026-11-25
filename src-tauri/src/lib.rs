@@ -206,6 +206,7 @@ pub fn run() {
             isolation::isolation_retry,
             isolation::isolation_set_nodes,
             isolation::isolation_set_lan,
+            isolation::isolation_authorize,
             isolation::isolation_recover,
             connection::connect_proxy,
             connection::disconnect_proxy,

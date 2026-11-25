@@ -99,7 +99,7 @@ function Steps({ status }: { status: IsolationStatus }) {
   }
   if (!status.last) return null;
   const { op, ok, ms, steps } = status.last;
-  const name = { enable: '开启', disable: '关闭', retry: '重试', nodes: '换节点', lan: '改局域网端口', recover: '恢复' }[op] ?? '操作';
+  const name = { enable: '开启', disable: '关闭', retry: '重试', nodes: '换节点', lan: '改局域网端口', recover: '恢复', authorize: '授权' }[op] ?? '操作';
   return (
     <details className="mt-4 text-xs text-muted">
       <summary className="cursor-pointer">
@@ -149,7 +149,7 @@ export function IsolationPanel() {
   const portText = ports ?? (status.enabled ? status.lanPorts : status.defaultLanPorts).join(', ');
   const portList = parsePorts(portText);
   const missing = status.enabled && candidates.length ? status.nodes.filter((n) => !candidates.some((c) => c.name === n)) : [];
-  const canManage = status.enabled && !status.unknown && !status.otherOwner;
+  const canManage = status.enabled && !status.unknown && !status.otherOwner && !status.needsAuthorization;
   const problem = error || status.error;
   const recoverable = status.unknown || (status.enabled && !status.otherOwner && (status.guard === 'unconfirmed' || status.phase === 'arming' || status.phase === 'removing'));
   const untested = unverified(status);
@@ -223,6 +223,11 @@ export function IsolationPanel() {
             )}
           </dl>
         </>
+      ) : status.needsAuthorization ? (
+        <div className="mt-4 space-y-3">
+          <p className="text-xs leading-5 text-muted">严格隔离会限制整台电脑的网络，第一次使用要由管理员授权当前用户。只授权一次，会弹出系统的密码窗口。</p>
+          <Button variant="primary" icon={<ShieldCheck className="size-4" />} loading={busy} onClick={() => void perform((b) => b.isolationAuthorize())}>授权使用</Button>
+        </div>
       ) : (
         <div className="mt-4 space-y-4">
           <p className="text-xs leading-5 text-muted">全机公网只走所选节点，由系统服务强制执行：代理断了就断网，不会悄悄直连。平时不需要开；开着的时候普通代理不可用。</p>

@@ -68,6 +68,9 @@ pub struct Network {
     /// 网卡、地址、网关变化时跟着变
     pub id: String,
     pub uplinks: Vec<Uplink>,
+    /// 只连着本机容器、没有物理网口的网桥（Linux）。容器之间、主机和容器之间照常，容器上网也只能走 TUN
+    #[serde(default)]
+    pub bridges: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,6 +100,8 @@ pub struct RuleSet {
     pub tun: Option<String>,
     /// 只放行本机这些端口发出的回包，不许主动连局域网
     pub lan: Vec<LanRule>,
+    #[serde(default)]
+    pub bridges: Vec<String>,
 }
 
 fn safe_name(v: &str) -> bool {
@@ -106,20 +111,20 @@ fn safe_name(v: &str) -> bool {
 impl RuleSet {
     /// 只留基本通信和局域网回包
     pub fn sealed(lan_ports: &[u16], network: Option<&Network>) -> RuleSet {
-        RuleSet { stage: Stage::Sealed, endpoints: vec![], tun: None, lan: lan_rules(lan_ports, network) }
+        RuleSet { stage: Stage::Sealed, endpoints: vec![], tun: None, lan: lan_rules(lan_ports, network), bridges: network.map(|n| n.bridges.clone()).unwrap_or_default() }
     }
 
     pub fn dial(endpoints: Vec<Endpoint>, lan_ports: &[u16], network: &Network) -> RuleSet {
-        RuleSet { stage: Stage::Dial, endpoints, tun: None, lan: lan_rules(lan_ports, Some(network)) }
+        RuleSet { stage: Stage::Dial, endpoints, tun: None, lan: lan_rules(lan_ports, Some(network)), bridges: network.bridges.clone() }
     }
 
     pub fn full(endpoints: Vec<Endpoint>, tun: &str, lan_ports: &[u16], network: &Network) -> RuleSet {
-        RuleSet { stage: Stage::Full, endpoints, tun: Some(tun.into()), lan: lan_rules(lan_ports, Some(network)) }
+        RuleSet { stage: Stage::Full, endpoints, tun: Some(tun.into()), lan: lan_rules(lan_ports, Some(network)), bridges: network.bridges.clone() }
     }
 
     /// 翻译成系统规则之前的最后检查：名字不会注入规则文本，地址都是公网
     pub fn check(&self, limits: Limits) -> Result<(), Failure> {
-        let names = self.tun.iter().chain(self.lan.iter().map(|l| &l.interface));
+        let names = self.tun.iter().chain(self.lan.iter().map(|l| &l.interface)).chain(&self.bridges);
         let shape = match self.stage {
             Stage::Sealed => self.endpoints.is_empty() && self.tun.is_none(),
             Stage::Dial => !self.endpoints.is_empty() && self.tun.is_none(),
@@ -149,7 +154,7 @@ mod tests {
     use super::*;
 
     fn network() -> Network {
-        Network { id: "n1".into(), uplinks: vec![Uplink { interface: "en0".into(), prefixes: vec![Prefix::private(Ipv4Addr::new(192, 168, 6, 20), 24).unwrap()] }] }
+        Network { id: "n1".into(), uplinks: vec![Uplink { interface: "en0".into(), prefixes: vec![Prefix::private(Ipv4Addr::new(192, 168, 6, 20), 24).unwrap()] }], bridges: vec!["docker0".into()] }
     }
 
     #[test]
@@ -185,6 +190,7 @@ mod tests {
             RuleSet { endpoints: vec![Endpoint { ip: Ipv4Addr::new(192, 168, 1, 1), port: 1 }], ..ok.clone() },
             RuleSet { endpoints: vec![Endpoint { port: 0, ..e }], ..ok.clone() },
             RuleSet { stage: Stage::Sealed, ..ok.clone() },
+            RuleSet { bridges: vec!["docker0 accept".into()], ..ok.clone() },
             RuleSet { lan: vec![LanRule { interface: "en0".into(), prefix: Prefix { network: Ipv4Addr::new(8, 0, 0, 0), bits: 8 }, ports: vec![22] }], ..ok.clone() },
             RuleSet { lan: vec![LanRule { interface: "en0; pass".into(), prefix: network().uplinks[0].prefixes[0], ports: vec![22] }], ..ok },
         ] {

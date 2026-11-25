@@ -15,8 +15,10 @@ pub struct Layout {
     /// 服务建好 TUN 再传给内核时的描述符。有它时内核不建接口、不改 DNS
     pub tun_fd: Option<i32>,
     pub mtu: u32,
-    /// 由内核自己加路由（Windows），还是由服务加（macOS）
+    /// 由内核自己加路由（Windows），还是由服务加（macOS、Linux）
     pub auto_route: bool,
+    /// 内核自己找出口网卡。Linux 上出口由按用户的路由规则决定，不需要
+    pub auto_detect: bool,
 }
 
 pub fn build(nodes: &[Node], layout: &Layout) -> Value {
@@ -25,7 +27,7 @@ pub fn build(nodes: &[Node], layout: &Layout) -> Value {
     let mut tun = json!({
         "enable": true, "stack": "gvisor", "mtu": layout.mtu, "auto-route": layout.auto_route,
         // 出口限制由系统规则负责。内核自带的 strict-route 在 Windows 上会给内核进程加最高权重的放行，反而盖过我们的限制
-        "strict-route": false, "auto-redirect": false, "auto-detect-interface": true,
+        "strict-route": false, "auto-redirect": false, "auto-detect-interface": layout.auto_detect,
         "dns-mode": "disabled", "dns-hijack": ["any:53", "tcp://any:53"],
     });
     let map = tun.as_object_mut().expect("tun 是对象");
@@ -79,7 +81,7 @@ mod tests {
         validate(&json!({ "type": "trojan", "server": format!("8.8.8.{i}"), "port": 443, "password": "p", "sni": "a.example.com" }), i, Limits::default()).unwrap()
     }
     fn layout() -> Layout {
-        Layout { dns_listen: "127.77.0.1:53".into(), tun_device: Some("utun66".into()), tun_fd: Some(9), mtu: 1400, auto_route: false }
+        Layout { dns_listen: "127.77.0.1:53".into(), tun_device: Some("utun66".into()), tun_fd: Some(9), mtu: 1400, auto_route: false, auto_detect: true }
     }
 
     #[test]

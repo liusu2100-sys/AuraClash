@@ -9,9 +9,9 @@ use aura_guard::protocol::*;
 use aura_guard::service::Service;
 use serde_json::{json, Value};
 
-const USER: Caller = Caller { uid: 501, admin: false };
-const OTHER: Caller = Caller { uid: 502, admin: false };
-const ADMIN: Caller = Caller { uid: 0, admin: true };
+const USER: Caller = Caller { uid: 501, admin: false, allowed: true };
+const OTHER: Caller = Caller { uid: 502, admin: false, allowed: true };
+const ADMIN: Caller = Caller { uid: 0, admin: true, allowed: true };
 
 fn node(i: u8) -> Value {
     json!({ "type": "trojan", "server": format!("8.8.8.{i}"), "port": 443, "password": "secret-password", "sni": "node.example.com" })
@@ -285,6 +285,24 @@ fn switching_networks_reseals_and_follows_the_new_lan() {
 }
 
 // —— 更新与暂停 ——
+
+#[test]
+fn a_network_change_while_blocked_also_updates_the_rules() {
+    let mut h = Harness::new();
+    h.active();
+    h.update(Change::Suspend { reason: SuspendReason::Traffic });
+    h.fake.world().network = network("n2", "en0", [10, 0, 0, 9]);
+    h.tick(2);
+    let rules = h.fake.world().rules.clone().unwrap();
+    assert_eq!((rules.stage, rules.lan[0].prefix.network.to_string().as_str()), (Stage::Sealed, "10.0.0.0"));
+    assert_eq!(h.status().phase, Phase::Blocked, "只更新规则，不恢复代理");
+    h.begin();
+    h.fake.world().network = network("n3", "en0", [172, 16, 0, 9]);
+    h.tick(1);
+    assert_eq!(h.fake.world().rules.clone().unwrap().lan[0].prefix.network.to_string(), "172.16.0.0");
+    h.finish();
+    assert_eq!(h.fake.world().clean(), Ok(()));
+}
 
 #[test]
 fn switching_nodes_keeps_the_old_ones_until_the_new_ones_work() {
@@ -743,6 +761,28 @@ fn frames_are_bounded_strict_and_never_echo_secrets() {
         let out = String::from_utf8(service.handle_frame(&frame, USER)).unwrap();
         assert!(!out.contains("secret-password") && !out.contains("8.8.8.1") && !out.contains("node.example.com"), "{out}");
     }
+}
+
+#[test]
+fn unauthorized_callers_can_only_look() {
+    let fake = Fake::default();
+    let service = Service::new(Engine::boot(fake.clone(), Limits::default()), || 1000);
+    let stranger = Caller { uid: 503, admin: false, allowed: false };
+    let ask = |action: Action| service.handle(&Request { version: PROTOCOL, operation_id: "1".repeat(32), action }, stranger);
+    let status = ask(Action::Status {});
+    assert!(status.ok && !status.status.authorized);
+    for action in [
+        Action::Prepare { nodes: vec![node(1)], lan: LanInput::default(), not_after: None },
+        Action::Arm { plan_id: "x".into(), policy_version: 1, consent: true },
+        Action::Activate { policy_version: 1 },
+        Action::BeginDisable { policy_version: 1 },
+        Action::FinishDisable { policy_version: 1, restored: true },
+        Action::Recover {},
+    ] {
+        assert_eq!(code(&ask(action)), Code::CallerDenied);
+    }
+    assert!(fake.world().log.iter().all(|c| !c.starts_with("firewall")), "什么都没动");
+    assert!(service.status(USER).authorized);
 }
 
 #[test]

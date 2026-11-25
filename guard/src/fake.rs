@@ -157,7 +157,7 @@ impl World {
 }
 
 pub fn network(id: &str, interface: &str, ip: [u8; 4]) -> Network {
-    Network { id: id.into(), uplinks: vec![Uplink { interface: interface.into(), prefixes: Prefix::private(Ipv4Addr::from(ip), 24).into_iter().collect() }] }
+    Network { id: id.into(), uplinks: vec![Uplink { interface: interface.into(), prefixes: Prefix::private(Ipv4Addr::from(ip), 24).into_iter().collect() }], bridges: vec![] }
 }
 
 #[derive(Clone)]
@@ -214,7 +214,7 @@ impl Platform for Fake {
         Coverage::default()
     }
     fn layout(&self) -> Layout {
-        Layout { dns_listen: "127.77.0.1:53".into(), tun_device: Some("utun66".into()), tun_fd: None, mtu: 1400, auto_route: false }
+        Layout { dns_listen: "127.77.0.1:53".into(), tun_device: Some("utun66".into()), tun_fd: None, mtu: 1400, auto_route: false, auto_detect: true }
     }
     fn clock(&self) -> Clock {
         let w = self.world();
