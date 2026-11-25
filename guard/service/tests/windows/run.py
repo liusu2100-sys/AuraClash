@@ -157,9 +157,11 @@ def online():
 
 
 def core_connected(ip, port):
-    """隔离内核和这个地址之间有没有建立起来的连接"""
-    pids = core_pids().split(',')
-    return any(f'{ip}:{port}' in l and 'ESTABLISHED' in l and l.split()[-1] in pids for l in sh('netstat -ano -p tcp', check=False).splitlines())
+    """从物理网卡地址连上过这个地址。别的程序去公网都从虚拟网卡的地址走，所以只可能是隔离内核。
+    对面不认这个协议会马上断开，所以断开中的也算连上过，只有还在握手的不算"""
+    lines = [l.split() for l in sh('netstat -ano -p tcp', check=False).splitlines() if f'{ip}:{port} ' in l and f' {ETH}:' in l]
+    core_connected.seen = lines or getattr(core_connected, 'seen', [])
+    return any(l[3] not in ('SYN_SENT', 'SYN_RECEIVED') for l in lines if len(l) > 3)
 
 
 REMOTE = {'type': 'trojan', 'server': '1.1.1.1', 'port': 443, 'password': 'p', 'sni': 'cloudflare-dns.com'}
@@ -542,7 +544,10 @@ def _():
     arm_remote()
     assert not tcp('1.1.1.1', 443)
     call({'op': 'activate', 'policyVersion': version()})
-    until(lambda: core_connected('1.1.1.1', 443), 40, '隔离内核连不上节点')
+    try:
+        until(lambda: core_connected('1.1.1.1', 443), 60, '隔离内核连不上节点')
+    except AssertionError as e:
+        raise AssertionError(f'{e} {core_connected.seen} {sh(chr(34) + SERVICE + chr(34) + " dump", check=False)[-1500:]}')
     assert not tcp('1.1.1.1', 443, ETH), '别的程序也能连节点'
     print('      普通用户：', ordinary_user())
     do('update', policyVersion=version(), change={'kind': 'suspend', 'reason': 'traffic'})

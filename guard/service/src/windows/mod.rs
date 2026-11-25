@@ -61,6 +61,13 @@ pub fn main(args: &[String]) -> i32 {
             println!("{}", engine::Engine::open().and_then(|w| w.list()).map(|l| l.len()).unwrap_or(0));
             0
         }
+        // 测试用：规则里的程序标识
+        #[cfg(feature = "test-hooks")]
+        "dump" => {
+            let id = engine::app_id(&security::program_dir().join("aura-core.exe")).unwrap_or_default();
+            println!("{} {}", id.len(), String::from_utf16_lossy(&id.chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect::<Vec<_>>()));
+            0
+        }
         "version" => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             0
