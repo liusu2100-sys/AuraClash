@@ -8,6 +8,7 @@ import type {
   AccountStatus,
   Connection,
   CoreStatus,
+  IsolationStatus,
   ProxyConnection,
   LiveConnection,
   LogEntry,
@@ -61,8 +62,12 @@ interface AppStore {
   proxyBusy: boolean;
   configRevision: number;
   account: AccountStatus | null;
+  isolation: IsolationStatus | null;
+  /** 收到隔离状态的时间，用来接着走时长 */
+  isolationAt: number;
+  setIsolation: (v: IsolationStatus) => void;
   page: PageId;
-  settingsFocus: 'net' | null;
+  settingsFocus: 'net' | 'account' | null;
   paletteOpen: boolean;
 
   proxies: Record<string, ProxyItem>;
@@ -94,6 +99,7 @@ interface AppStore {
   setAccount(a: AccountStatus): void;
   go(page: PageId): void;
   openNetworkSettings(): void;
+  openAccountSettings(): void;
   setPalette(open: boolean): void;
   toast(kind: Toast['kind'], text: string): void;
   dismiss(id: number): void;
@@ -132,6 +138,8 @@ export const useApp = create<AppStore>((set, get) => ({
   ready: false,
   bootError: null,
   account: null,
+  isolation: null,
+  isolationAt: 0,
   info: null,
   settings: null,
   status: { running: false, starting: true },
@@ -171,8 +179,14 @@ export const useApp = create<AppStore>((set, get) => ({
   setAccount(a) {
     set({ account: a });
   },
+  setIsolation(v) {
+    set({ isolation: v, isolationAt: Date.now() });
+  },
   openNetworkSettings() {
     set({ page: 'settings', settingsFocus: 'net' });
+  },
+  openAccountSettings() {
+    set({ page: 'settings', settingsFocus: 'account' });
   },
 
   async boot() {
@@ -183,6 +197,8 @@ export const useApp = create<AppStore>((set, get) => ({
       b.onEvent<ProxyConnection>('connection-changed', (value) => get().acceptConnection(value));
 
       b.onEvent<AccountStatus>('account-changed', (a) => set({ account: a }));
+      b.onEvent<IsolationStatus>('isolation-changed', (v) => get().setIsolation(v));
+      void b.isolationStatus?.().then((v) => get().setIsolation(v)).catch(() => undefined);
 
       b.onEvent<Settings>('settings-changed', (s) => set({ settings: s }));
       b.onEvent('core-config-changed', () => set((s) => ({ configRevision: s.configRevision + 1 })));

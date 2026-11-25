@@ -335,6 +335,7 @@ fn publish(app: &AppHandle) {
 pub async fn enable_protection(app: AppHandle, node: String, strict: bool, reset_connections: Option<bool>) -> Result<ProtectionStatus, String> {
     if strict || strict_enabled(&app.state::<AppState>()) { return self::strict::enable(app, node, reset_connections.unwrap_or(false)).await; }
     let state = app.state::<AppState>();
+    crate::isolation::assert_normal_allowed(&state)?;
     let _operation = state.protection.gate.lock().await;
     let initial_revision = state.connection.status().revision;
     crate::account::assert_proxy_allowed(&app)?;

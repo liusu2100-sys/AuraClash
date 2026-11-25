@@ -1,4 +1,4 @@
-// 流量统计：本机经内核的流量，按时间、节点、应用、分类、主域名汇总；数据只保存在本机
+// 流量统计：本机经内核的流量，按时间、节点、应用、分类、主域名汇总，保存在本机；账号订阅的用量和限额在页面顶部
 
 import { useEffect, useMemo, useState } from 'react';
 import { AppWindow, BarChart3, Globe2, Layers, Network, Send, Trash2 } from 'lucide-react';
@@ -6,6 +6,7 @@ import { useApp } from '../store/app';
 import { Badge, Button, Card, CardHeader, cn, Empty, PageHeader, Segmented, Select, Tooltip } from '../components/ui';
 import { NodeName } from '../components/common';
 import { CONSENT_LABEL, ConsentDialog } from '../components/panel';
+import { TrafficQuota } from '../components/account/traffic';
 import { formatBytes, formatRelative } from '../lib/format';
 import type { Profile, UsageDimension, UsageResult, UsageValue } from '../lib/types';
 
@@ -214,7 +215,7 @@ function PanelCard({ profiles }: { profiles: Profile[] }) {
   if (!linked.length) return null;
   return (
     <Card>
-      <CardHeader title="服务商用量上报" icon={<Send className="size-4" />} desc="以下订阅的服务商支持接收用量统计，只上报经该订阅节点的流量" />
+      <CardHeader title="服务商用量上报" icon={<Send className="size-4" />} desc="以下订阅的服务商支持接收用量统计，只上报经该订阅节点的流量。账号订阅的流量合计用来防止大量下载和上传" />
       <div className="divide-y divide-line px-4 pb-2">
         {linked.map((p) => {
           const l = p.panel!;
@@ -222,7 +223,7 @@ function PanelCard({ profiles }: { profiles: Profile[] }) {
             <div key={p.id} className="flex flex-wrap items-center gap-2 py-2.5 text-xs">
               <span className="font-medium text-fg">{p.name}</span>
               <span className="text-subtle">{l.host}</span>
-              <Badge tone={l.consent === 'basic' || l.consent === 'full' ? 'good' : l.consent === '' ? 'warn' : 'neutral'}>{l.paused ? '已暂停' : CONSENT_LABEL[l.consent]}</Badge>
+              <Badge tone={['total', 'basic', 'full'].includes(l.consent) ? 'good' : l.consent === '' ? 'warn' : 'neutral'}>{l.paused ? '已暂停' : CONSENT_LABEL[l.consent]}</Badge>
               {l.lastReportAt > 0 && <span className="text-muted">上次上报 {formatRelative(l.lastReportAt)}</span>}
               {l.lastError && <span className="text-bad">{l.lastError}</span>}
               <span className="flex-1" />
@@ -239,6 +240,7 @@ function PanelCard({ profiles }: { profiles: Profile[] }) {
 export function Usage() {
   const profiles = useApp((s) => s.profiles);
   const backend = useApp((s) => s.backend);
+  const trafficOn = useApp((s) => !!s.account?.traffic?.enabled);
   const { toast } = useApp.getState();
   const [range, setRange] = useState<Range>('7d');
   const [tag, setTag] = useState('');
@@ -252,9 +254,11 @@ export function Usage() {
   }, []);
 
   const clear = async () => {
-    if (!backend || !confirm('确定清空本机全部流量统计？此操作不可恢复。')) return;
+    const managed = profiles.filter((p) => p.managed).map((p) => p.id);
+    const note = managed.length && trafficOn ? '账号订阅最近 8 天的流量合计会留着上报，不含节点、应用和域名。' : '';
+    if (!backend || !confirm(`确定清空本机全部流量统计？此操作不可恢复。${note}`)) return;
     try {
-      await backend.usageClear();
+      await backend.usageClear(trafficOn ? managed : []);
       setTick((v) => v + 1);
       toast('success', '已清空流量统计');
     } catch (e) {
@@ -272,7 +276,7 @@ export function Usage() {
     <div className="space-y-4">
       <PageHeader
         title="流量统计"
-        desc="本机经 AuraClash 的流量，按小时汇总、只保存在本机（保留 180 天）"
+        desc={trafficOn ? '本机经 AuraClash 的流量，按小时汇总，明细保存在本机（保留 180 天）；账号订阅会上报流量合计，上报内容见页面底部' : '本机经 AuraClash 的流量，按小时汇总，保存在本机（保留 180 天）'}
         actions={
           <>
             <Select value={tag} onChange={(e) => setTag(e.target.value)} className="w-40" aria-label="订阅">
@@ -286,6 +290,8 @@ export function Usage() {
           </>
         }
       />
+
+      <TrafficQuota />
 
       {error && <Card className="px-4 py-3 text-sm text-bad">读取统计失败：{error}</Card>}
 

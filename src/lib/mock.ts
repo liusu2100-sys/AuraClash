@@ -5,6 +5,7 @@ import { mainGroup, resolveChain } from './proxies';
 import type {
   ProtectionStatus,
   GuardStatus,
+  IsolationStatus,
   AccountStatus,
   ProxyConnection,
   AuraSubConfig,
@@ -221,17 +222,34 @@ function mockUsage(q: UsageQuery, tags: string[]): UsageResult {
 
 export function createMockBackend(): Backend {
   // 地址带 login 参数时模拟需要登录的版本。测试密码是 password1
-  let account: AccountStatus = { enabled: typeof location !== 'undefined' && new URLSearchParams(location.search).has('login'), loggedIn: false, me: null, dismissed: [], offline: false };
+  // account=none|limit|near|over 分别预览没有套餐、名额已满、流量快用完、流量用完暂停
+  const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
+  const scene = params.get('account') ?? '';
+  let account: AccountStatus = { enabled: params.has('login') || params.has('account'), loggedIn: false, me: null, dismissed: [], offline: false, lastAccount: null };
+  const mockTraffic = (): AccountStatus['traffic'] => {
+    const GB = 1024 ** 3;
+    const used = scene === 'over' ? 51.2 * GB : scene === 'near' ? 43.6 * GB : 12.4 * GB;
+    const state = scene === 'over' ? ('over' as const) : scene === 'near' ? ('near' as const) : ('ok' as const);
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    const resetAt = Math.floor(midnight.getTime() / 1000);
+    return { enabled: true, action: 'pause', state, paused: state === 'over', resumeAt: state === 'over' ? resetAt : null, passUntil: null, day: { used, limit: 50 * GB, resetAt, state }, month: { used: used + 180 * GB, limit: 500 * GB, resetAt: resetAt + 6 * 86400, state: 'ok' } };
+  };
   const setMockAccount = (name: string): AccountStatus => {
+    const none = scene === 'none';
     account = {
       ...account,
       loggedIn: true,
       lastError: null,
+      lastAccount: name,
+      traffic: none ? null : mockTraffic(),
+      accessBlock: scene === 'over' ? '流量已用完，代理已暂停，约 5 小时后自动恢复' : null,
       me: {
+        features: ['password', 'email', 'redeem', 'web_login', 'device_replace', 'traffic'],
         operatorId: 'mock-operator',
-        device: { id: 'mock-device', installationId: 'mock-installation', status: 'active', used: 1, limit: 2, reserved: 0, credentialVersion: 1 },
-        member: { id: 'm1', username: name, email: `${name.replace(/@.*/, '')}@example.com`, emailVerified: true },
-        subscription: { status: 'active', url: 'https://sub.example.com/s.php?t=mock', expiresAt: now() + 86400 * 30, plan: { id: 'p1', name: '标准版' } },
+        device: { id: 'mock-device', installationId: scene === 'limit' || none ? null : 'mock-installation', status: scene === 'limit' ? 'limit_reached' : none ? 'activation_required' : 'active', used: scene === 'limit' ? 2 : none ? 0 : 1, limit: none ? 0 : 2, reserved: 0, credentialVersion: 1 },
+        member: { id: 'm1', username: name, email: none ? '' : `${name.replace(/@.*/, '')}@example.com`, emailVerified: scene !== 'near' },
+        subscription: none ? { status: 'none', url: null, expiresAt: null, plan: null } : { status: 'active', url: scene === 'limit' ? null : 'https://sub.example.com/s.php?t=mock', expiresAt: now() + 86400 * 30, plan: { id: 'p1', name: '标准版' } },
         entitlements: { ads: false },
         links: { member: 'https://sub.example.com/member.php', shop: 'https://sub.example.com/shop.php', notices: 'https://sub.example.com/notices.php' },
         notices: [
@@ -243,6 +261,7 @@ export function createMockBackend(): Backend {
     emit('account-changed', account);
     return account;
   };
+  if (scene) queueMicrotask(() => setMockAccount('alice'));
   const proxies = buildProxies();
   let settings: Settings = {
     mixedPort: 7899,
@@ -503,6 +522,38 @@ export function createMockBackend(): Backend {
   let routingOwnedConnection: number | null = null;
   const protectionView = (): ProtectionStatus => ({ ...protection, strictAvailable: guard.available, systemGuardVerified: guard.armed && !guard.blocked && guard.phase === 'armed', strictReason: guard.available ? '模拟系统助手就绪 · 全机公网范围' : '模拟系统助手尚未安装', proxyConnected: connection.phase === 'connected', phase: protection.strictEnabled && (!guard.armed || guard.blocked) ? 'blocked' : protection.enabled && protection.phase !== 'blocked' && protection.phase !== 'recovery-needed' ? connection.phase === 'connected' ? 'active' : 'configured' : protection.phase });
   const publishProtection = () => emit('protection-changed', protectionView());
+  // 预览严格隔离的各种状态：地址加 ?mock&isolation=active|failed|blocked|traffic|unconfirmed|unknown
+  let isolation: IsolationStatus = {
+    available: true, reason: null, enabled: false, unknown: false, otherOwner: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', uptimeSeconds: 0,
+    nodes: [], lanPorts: [], notAfter: null, suspended: null, suspendReason: null, running: null, last: null, error: null, usageUp: 0, usageDown: 0,
+    coverage: { runtime: true, boot: false, networkChange: true, sleep: false }, maxNodes: 8, defaultLanPorts: [22, 3389, 5900],
+  };
+  let isolatedAt = 0;
+  const isolated = (nodes: string[], lanPorts: number[]): Partial<IsolationStatus> => ({ enabled: true, phase: 'active', guard: 'confirmed', capture: 'ready', proxy: 'ok', nodes, lanPorts, usageUp: 3 << 20, usageDown: 47 << 20, error: null });
+  const isolationScene = params.get('isolation');
+  if (isolationScene) {
+    isolatedAt = Date.now() - 4000 * 1000;
+    isolation = { ...isolation, ...isolated([NODES[2].name, NODES[3].name], [22, 5900]), notAfter: Math.floor(Date.now() / 1000) + 5 * 86400 };
+    if (isolationScene === 'failed') isolation = { ...isolation, proxy: 'failed' };
+    if (isolationScene === 'blocked') isolation = { ...isolation, phase: 'blocked', capture: 'broken', proxy: 'unknown', error: '隔离内核没能启动' };
+    if (isolationScene === 'traffic') isolation = { ...isolation, phase: 'blocked', capture: 'broken', proxy: 'unknown', suspended: 'traffic', suspendReason: '流量已用完，代理已暂停，约 5 小时后自动恢复' };
+    if (isolationScene === 'unconfirmed') isolation = { ...isolation, guard: 'unconfirmed', error: '系统规则对不上，防直连未确认' };
+    if (isolationScene === 'unknown') isolation = { ...isolation, available: false, reason: '联系不上隔离服务', unknown: true, guard: 'unconfirmed', capture: 'broken', proxy: 'unknown' };
+  }
+  const isolationView = (): IsolationStatus => ({ ...isolation, uptimeSeconds: isolation.phase === 'active' ? Math.floor((Date.now() - isolatedAt) / 1000) : 0 });
+  const setIsolation = (patch: Partial<IsolationStatus>) => {
+    isolation = { ...isolation, ...patch };
+    emit('isolation-changed', isolationView());
+    return isolationView();
+  };
+  const isolationSteps = async (op: string, steps: string[], done: Partial<IsolationStatus>) => {
+    const started = Date.now();
+    for (const label of steps) {
+      setIsolation({ running: { op, label, elapsedSeconds: Math.floor((Date.now() - started) / 1000) } });
+      await sleep(350);
+    }
+    return setIsolation({ ...done, running: null, last: { op, ok: true, ms: Date.now() - started, steps: steps.map((label) => ({ label, ms: 350 })) } });
+  };
   const backend: Backend = {
     kind: 'mock',
     runtimeInfo: async () => ({
@@ -554,6 +605,24 @@ export function createMockBackend(): Backend {
       publishProtection();
       return protectionView();
     },
+    isolationStatus: async () => isolationView(),
+    isolationCandidates: async () => NODES.map((n) => {
+      const reason = n.dialer ? '不支持链式、指定网卡、跳端口和插件节点' : ['Hysteria2', 'TUIC', 'WireGuard', 'Socks5', 'Http'].includes(n.type) ? '只支持 VLESS、Trojan、VMess、Shadowsocks 节点' : null;
+      return { name: n.name, ok: !reason, reason };
+    }),
+    isolationEnable: async (nodes, lanPorts, consent) => {
+      if (!consent) throw new Error('需要先确认影响范围');
+      if (protection.enabled) throw new Error('请先关闭 Claude 专用线路，再开启严格隔离');
+      const view = await isolationSteps('enable', [`核验节点（${nodes.length}/${nodes.length}）`, '装上阻断规则', '停止普通代理', '启动隔离内核', '检测出网'], isolated(nodes, lanPorts));
+      isolatedAt = Date.now();
+      if (connection.phase === 'connected') await backend.disconnectProxy();
+      return view;
+    },
+    isolationDisable: () => isolationSteps('disable', ['停止隔离代理，还原路由和 DNS', '确认普通设置', '移除阻断规则'], { enabled: false, unknown: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', nodes: [], lanPorts: [], suspended: null, suspendReason: null, notAfter: null, error: null }),
+    isolationRetry: () => isolationSteps('retry', ['启动隔离内核', '检测出网'], isolated(isolation.nodes, isolation.lanPorts)),
+    isolationSetNodes: (nodes) => isolationSteps('nodes', ['检查节点', '切换节点'], { nodes }),
+    isolationSetLan: (ports) => isolationSteps('lan', ['更新局域网放行'], { lanPorts: ports }),
+    isolationRecover: () => backend.isolationDisable(),
     disableProtection: async () => {
       if (!protection.enabled) return protectionView();
       if (protection.strictEnabled) await backend.disableStrictProtection();
@@ -589,6 +658,7 @@ export function createMockBackend(): Backend {
       emit('guard-changed', guard); publishProtection(); return guard;
     },
     connectProxy: async () => {
+      if (isolation.enabled) throw new Error('严格隔离已开启，普通代理不可用。要用普通代理，请先到「安全工具」关闭隔离');
       const revision = connection.revision + 1;
       connection = { ...connection, phase: 'connecting', revision, elapsedSeconds: 0, error: null };
       publishConnection();
@@ -725,10 +795,11 @@ export function createMockBackend(): Backend {
       return p;
     },
     accountStatus: async () => account,
-    accountConfig: async () => ({ version: 1, brand: 'AuraClash', registrationEnabled: true, inviteRequired: false }),
+    accountConfig: async () => ({ version: 1, brand: 'AuraClash', registrationEnabled: true, inviteRequired: params.get('invite') === 'required', mailEnabled: params.get('mail') !== 'off', trafficGuard: true }),
     accountLogin: async (name, password) => {
       await sleep(500);
-      if (password !== 'password1') throw new Error('账号或密码错误。');
+      if (password === 'ratelimit') throw { code: 'rate_limited', message: '登录尝试过于频繁，请稍后再试。', retryAfter: 600 };
+      if (password !== 'password1') throw { code: 'invalid_credentials', message: '账号或密码错误。', retryAfter: null };
       return setMockAccount(name);
     },
     accountRegister: async (name) => {
@@ -740,12 +811,49 @@ export function createMockBackend(): Backend {
       return '如果账号存在且绑定了邮箱，我们已发送重置邮件。';
     },
     accountRefresh: async () => account,
-    accountDevices: async () => ({ devices: account.loggedIn ? [{ id: 'mock-installation', deviceId: 'mock-device', status: 'active', createdAt: now(), lastSeenAt: now() }] : [] }),
-    accountActivate: async () => account,
+    accountDevices: async () => ({
+      devices: account.loggedIn && account.me?.device?.installationId ? [{ id: 'mock-installation', deviceId: 'mock-device', status: 'active', createdAt: now() - 86400 * 20, lastSeenAt: now(), name: 'Tang 的 MacBook Pro', os: 'macos', app: '0.2.0', monthBytes: 64 * 1024 ** 3 }] : [],
+      links:
+        scene === 'limit'
+          ? [
+              { id: 'l1', name: '设备 1', device: 'iPhone 13 Pro · Shadowrocket', lastSeenAt: now() - 3600, used: true },
+              { id: 'l2', name: '设备 2', device: '', lastSeenAt: null, used: false },
+            ]
+          : [{ id: 'l1', name: '设备 1', device: 'iPhone 13 Pro · Shadowrocket', lastSeenAt: now() - 3600, used: true }],
+    }),
+    accountActivate: async () => {
+      await sleep(400);
+      if (account.me?.device) account = { ...account, me: { ...account.me, device: { ...account.me.device, installationId: 'mock-installation', status: 'active' } } };
+      emit('account-changed', account);
+      return account;
+    },
+    accountChangePassword: async (current) => {
+      await sleep(400);
+      if (current !== 'password1') throw { code: 'invalid_password', message: '当前密码不正确。', retryAfter: null };
+      return account;
+    },
+    accountChangeEmail: async (email) => {
+      await sleep(400);
+      if (account.me) account = { ...account, me: { ...account.me, member: { ...account.me.member, email, emailVerified: false } } };
+      emit('account-changed', account);
+      return { status: account, message: email ? `邮箱已保存，验证邮件已发到 ${email}` : '已解绑邮箱' };
+    },
+    accountSendVerifyMail: async () => {
+      await sleep(400);
+      return '验证邮件已发送，请到邮箱里点开链接。';
+    },
+    accountRedeem: async (code) => {
+      await sleep(500);
+      if (!/^NB-/i.test(code)) throw { code: 'invalid_request', message: '卡密无效。', retryAfter: null };
+      if (account.me) account = { ...account, traffic: mockTraffic(), me: { ...account.me, subscription: { status: 'active', url: 'https://sub.example.com/s.php?t=mock', expiresAt: now() + 86400 * 30, plan: { id: 'p1', name: '标准版' } }, device: { id: 'mock-device', installationId: 'mock-installation', status: 'active', used: 1, limit: 2, reserved: 0, credentialVersion: 1 } } };
+      emit('account-changed', account);
+      return { status: account, message: '开通成功。' };
+    },
+    accountWebUrl: async (target) => `https://sub.example.com/client_login.php?to=${target}&k=mock`,
     accountNetworkGrant: async () => account,
     accountRevokeDevice: async () => { account = { ...account, loggedIn: false, me: null }; emit('account-changed', account); return account; },
     accountLogout: async () => {
-      account = { enabled: account.enabled, loggedIn: false, me: null, dismissed: [], offline: false };
+      account = { enabled: account.enabled, loggedIn: false, me: null, dismissed: [], offline: false, lastAccount: account.lastAccount };
       emit('account-changed', account);
       return account;
     },

@@ -7,6 +7,7 @@
 use crate::panel::{self, PanelNotice};
 use crate::secure_store;
 use crate::state::AppState;
+use crate::traffic::{self, Live, Local, Traffic};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,6 +19,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const CACHE_FILE: &str = "account.json";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+/// 多久看一次账号订阅的实时流量
+const TRAFFIC_INTERVAL: Duration = Duration::from_secs(20);
+/// 流量用完停代理前，最多等上报多久
+const REPORT_BEFORE_STOP: Duration = Duration::from_secs(6);
 /// 只接受这个算法，避免后台返回的参数让客户端做计划外的运算
 const CHALLENGE_ALGORITHM: &str = "PBKDF2/SHA-256";
 const MAX_CHALLENGE_COST: u32 = 100_000;
@@ -106,6 +111,10 @@ pub struct Me {
     pub entitlements: Entitlements,
     pub links: Links,
     pub notices: Vec<PanelNotice>,
+    /// 后台支持的功能（password、email、redeem、web_login、device_replace、traffic）。旧后台为空，界面不显示这些入口
+    pub features: Vec<String>,
+    /// 流量用量和限额，见 traffic.rs。旧后台没有
+    pub traffic: Option<Traffic>,
     /// 后台签名的有效期凭证，见 lease.rs。旧后台没有
     pub lease: Option<String>,
     /// 后台签名的地址列表，见 endpoints.rs。旧后台没有
@@ -124,6 +133,11 @@ pub struct ServerConfig {
     pub operator_id: String,
     /// 后台签名的地址列表
     pub endpoints: Option<String>,
+    pub features: Vec<String>,
+    /// 网站能不能发邮件：不能时找回密码、验证邮箱都用不了。旧后台没有这一项，按能发处理
+    pub mail_enabled: Option<bool>,
+    /// 开了流量保护：账号订阅会上报流量合计，登录页要说明
+    pub traffic_guard: bool,
 }
 
 /// 给界面的账号状态。不含令牌。
@@ -147,6 +161,10 @@ pub struct AccountStatus {
     pub usable_until: Option<i64>,
     /// 现在连的账号服务地址
     pub endpoint: Option<String>,
+    /// 流量用量和限额，已加上本机还没上报的部分
+    pub traffic: Option<Live>,
+    /// 上次登录的用户名，登录页预填。不含密码
+    pub last_account: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -161,6 +179,8 @@ struct AccountCache {
     endpoints_version: u64,
     /// 上次能连上的地址，下次先试它
     active_endpoint: String,
+    /// 上次登录的用户名，退出后保留
+    last_account: String,
 }
 
 #[derive(Default)]
@@ -180,6 +200,10 @@ struct Inner {
     last_tick: Option<Instant>,
     /// 已经写进缓存文件的 max_seen，控制每分钟最多写一次
     seen_saved: i64,
+    /// 账号订阅今天在本机的实时用量
+    local_traffic: Option<Local>,
+    /// 上次检查时是不是因为流量用完停着
+    traffic_blocked: bool,
 }
 
 /// 账号的运行状态，只有启用账号的版本才注册。
@@ -215,6 +239,8 @@ impl AccountState {
                 crate::lease::verify(lease, key).filter(|c| c.allow).map(|c| c.until)
             }),
             endpoint: Some(self.active.lock().unwrap().clone()),
+            traffic: inner.cache.me.as_ref().and_then(|m| m.traffic.as_ref()).map(|t| traffic::live(t, inner.local_traffic, now_secs())),
+            last_account: Some(inner.cache.last_account.clone()).filter(|a| !a.is_empty()),
         }
     }
 
@@ -226,8 +252,8 @@ impl AccountState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AccountError {
-    /// 后台明确返回的错误
-    Api { status: u16, code: String, message: String },
+    /// 后台明确返回的错误。retry_after 为限流时要等的秒数
+    Api { status: u16, code: String, message: String, retry_after: Option<u64> },
     /// 连不上后台，或返回的内容无法识别
     Network(String),
     Local(String),
@@ -259,6 +285,38 @@ impl std::fmt::Display for AccountError {
 impl From<AccountError> for String {
     fn from(e: AccountError) -> String {
         e.to_string()
+    }
+}
+
+/// 登录、注册和账号操作返回给界面的错误。界面按 code 区分情况，按 retry_after 倒计时。
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+    pub retry_after: Option<u64>,
+}
+
+impl From<AccountError> for CommandError {
+    fn from(e: AccountError) -> Self {
+        let message = e.to_string();
+        match e {
+            AccountError::Api { code, retry_after, .. } => CommandError { code, message, retry_after },
+            AccountError::Network(_) => CommandError { code: "network".into(), message, retry_after: None },
+            AccountError::Local(_) => CommandError { code: "local".into(), message, retry_after: None },
+        }
+    }
+}
+
+impl From<String> for CommandError {
+    fn from(message: String) -> Self {
+        CommandError { code: "local".into(), message, retry_after: None }
+    }
+}
+
+impl From<&str> for CommandError {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
     }
 }
 
@@ -372,7 +430,11 @@ impl AccountClient {
         }
         let response = request.send().await?;
         let status = response.status().as_u16();
-        let value = response.json::<Value>().await.unwrap_or(Value::Null);
+        let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+        let mut value = response.json::<Value>().await.unwrap_or(Value::Null);
+        if let (Some(secs), Some(object)) = (retry_after, value.as_object_mut()) {
+            object.insert("retryAfter".into(), json!(secs));
+        }
         Ok((status, value))
     }
 
@@ -412,7 +474,12 @@ impl AccountClient {
         }
         match value["message"].as_str() {
             Some(message) if status >= 400 => {
-                Err(AccountError::Api { status, code: value["code"].as_str().unwrap_or_default().to_string(), message: message.to_string() })
+                Err(AccountError::Api {
+                    status,
+                    code: value["code"].as_str().unwrap_or_default().to_string(),
+                    message: message.to_string(),
+                    retry_after: value["retryAfter"].as_u64().map(|s| s.clamp(1, 86_400)),
+                })
             }
             _ => Err(AccountError::Network(format!("服务返回了无法识别的内容（HTTP {status}）"))),
         }
@@ -514,8 +581,41 @@ impl AccountClient {
         self.call("logout.php", Some(&json!({})), Some(token)).await.map(|_| ())
     }
 
-    pub async fn activate(&self, token: &str, pull: &str, report: &str, reactivate: bool) -> Result<Me, AccountError> {
-        parse_me(&self.call("devices/activate.php", Some(&json!({"pullCredential": pull, "reportCredential": report, "reactivate": reactivate})), Some(token)).await?)
+    /// replace_link：名额满时让出名额的那条设备链接
+    pub async fn activate(&self, token: &str, pull: &str, report: &str, reactivate: bool, replace_link: Option<&str>) -> Result<Me, AccountError> {
+        let mut body = json!({"pullCredential": pull, "reportCredential": report, "reactivate": reactivate});
+        if let Some(id) = replace_link {
+            body["replaceLinkId"] = json!(id);
+        }
+        parse_me(&self.call("devices/activate.php", Some(&body), Some(token)).await?)
+    }
+
+    /// 改密码。其他设备的登录全部失效，本机拿到新令牌。
+    pub async fn change_password(&self, token: &str, current: &str, new: &str) -> Result<LoginOutcome, AccountError> {
+        outcome(self.call("account/password.php", Some(&json!({"currentPassword": current, "newPassword": new})), Some(token)).await?)
+    }
+
+    /// 绑定或更换邮箱，返回最新账号和有没有发出验证邮件。
+    pub async fn change_email(&self, token: &str, email: &str, current: &str) -> Result<(Me, bool), AccountError> {
+        let v = self.call("account/email.php", Some(&json!({"email": email, "currentPassword": current})), Some(token)).await?;
+        Ok((parse_me(&v)?, v["mailSent"].as_bool().unwrap_or(false)))
+    }
+
+    pub async fn send_verify_mail(&self, token: &str) -> Result<String, AccountError> {
+        let v = self.call("account/verify-mail.php", Some(&json!({})), Some(token)).await?;
+        Ok(v["message"].as_str().unwrap_or("验证邮件已发送").to_string())
+    }
+
+    /// 兑换卡密，返回最新账号和结果说明。
+    pub async fn redeem(&self, token: &str, code: &str) -> Result<(Me, String), AccountError> {
+        let v = self.call("account/redeem.php", Some(&json!({"code": code})), Some(token)).await?;
+        Ok((parse_me(&v)?, v["message"].as_str().unwrap_or("兑换成功").to_string()))
+    }
+
+    /// 一次性网页登录地址。
+    pub async fn web_login(&self, token: &str, target: &str) -> Result<String, AccountError> {
+        let v = self.call("account/web-login.php", Some(&json!({"target": target})), Some(token)).await?;
+        v["url"].as_str().map(String::from).ok_or_else(|| AccountError::Network("服务没有返回登录地址".into()))
     }
 
     pub async fn devices(&self, token: &str) -> Result<Value, AccountError> {
@@ -655,6 +755,7 @@ pub fn init(app: &AppHandle) {
         last_focus_refresh: Mutex::new(Instant::now()),
     });
 
+    spawn_traffic_watch(app.clone());
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {
@@ -769,6 +870,7 @@ async fn adopt_login(app: &AppHandle, outcome: LoginOutcome) -> Result<AccountSt
         inner.token = Some(outcome.token);
         inner.resources = None;
         inner.cache.me = Some(outcome.me.clone());
+        inner.cache.last_account = outcome.me.member.username.clone();
         inner.offline = false;
         inner.last_error = None;
         inner.sync_error = None;
@@ -783,12 +885,12 @@ async fn adopt_login(app: &AppHandle, outcome: LoginOutcome) -> Result<AccountSt
 
 /// 让账号的托管订阅和后台保持一致。失败只记录原因：登录已经成功，用户可以在订阅页重试。
 async fn sync_subscription(app: &AppHandle, me: &Me) {
-    let result = sync_managed(app, me, false).await;
+    let result = sync_managed(app, me, false, None).await;
     let account = app.state::<AccountState>();
     account.inner.lock().unwrap().sync_error = result.err();
 }
 
-async fn sync_managed(app: &AppHandle, me: &Me, reactivate: bool) -> Result<(), String> {
+async fn sync_managed(app: &AppHandle, me: &Me, reactivate: bool, replace_link: Option<&str>) -> Result<(), String> {
     let account_state = app.state::<AccountState>();
     let _guard = account_state.sync_lock.lock().await;
     if account_state.inner.lock().unwrap().cache.me.as_ref().map_or(true, |current| current.member.id != me.member.id) {
@@ -817,7 +919,7 @@ async fn sync_managed(app: &AppHandle, me: &Me, reactivate: bool) -> Result<(), 
         }
         let token = account.inner.lock().unwrap().token.clone().ok_or("请先登录")?;
         account.inner.lock().unwrap().resources = Some(resources.clone());
-        me = client(app)?.activate(&token, &resources.pull, &resources.report, reactivate).await?;
+        me = client(app)?.activate(&token, &resources.pull, &resources.report, reactivate, replace_link).await?;
         if account.inner.lock().unwrap().token.as_deref() != Some(token.as_str()) { return Err("登录状态已变更".into()) }
         account.inner.lock().unwrap().cache.me = Some(me.clone());
         save_cache(app);
@@ -835,13 +937,15 @@ fn resource_endpoint(base: &str, raw: &str, endpoint: &str, installation: &str) 
 
 pub fn configure_fetch(app: &AppHandle, url: &str, opts: &mut crate::profiles::FetchOptions) -> Result<(), String> {
     let Some(account) = app.try_state::<AccountState>() else { return Err("未启用账号服务".into()) };
+    // 先取出来：trusted() 自己要加锁，拿着 inner 再调会把自己锁死
+    let trusted = account.trusted();
     let inner = account.inner.lock().unwrap();
     if inner.token.is_none() { return Err("请先登录".into()) }
     let me = inner.cache.me.as_ref().ok_or("请先刷新账号")?;
     // Older, non-managed API builds retain their original subscription behaviour.
     let Some(device) = &me.device else { return Ok(()) };
     let id = device.installation_id.as_deref().ok_or("本设备尚未激活")?;
-    if !account.trusted().iter().any(|base| resource_endpoint(base, url, "subscription", id)) || device.status != "active" {
+    if !trusted.iter().any(|base| resource_endpoint(base, url, "subscription", id)) || device.status != "active" {
         return Err("托管订阅地址或设备授权无效".into());
     }
     opts.auth_token = Some(inner.resources.as_ref().ok_or("设备凭据不可用，请刷新账号")?.pull.clone());
@@ -881,9 +985,130 @@ pub fn assert_proxy_allowed(app: &AppHandle) -> Result<(), String> {
     if let Some(Err(reason)) = lease_verdict(&inner, &device, now) {
         return Err(reason);
     }
-    match version_verdict(&inner, now) {
+    match version_verdict(&inner, now).or_else(|| traffic_verdict(&inner, now)) {
         Some(reason) => Err(reason),
         None => Ok(()),
+    }
+}
+
+/// 严格隔离里的账号节点现在能不能用、能用到什么时候。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Terms {
+    Allowed { until: Option<i64> },
+    Stop(aura_guard::protocol::SuspendReason, String),
+}
+
+/// 和 [`assert_proxy_allowed`] 同样的判断，不看当前选的是哪个订阅：隔离开着时托管订阅可能已经删了。
+pub fn isolation_terms(app: &AppHandle) -> Terms {
+    use aura_guard::protocol::SuspendReason;
+    let Some(account) = app.try_state::<AccountState>() else { return Terms::Stop(SuspendReason::Expired, "请先登录".into()) };
+    let state = app.state::<AppState>();
+    let inner = account.inner.lock().unwrap();
+    let Some(me) = inner.cache.me.as_ref() else { return Terms::Stop(SuspendReason::Expired, "请先登录".into()) };
+    if matches!(me.subscription.status.as_str(), "none" | "expired" | "disabled") || me.device.as_ref().is_some_and(|d| d.status == "revoked") {
+        return Terms::Stop(SuspendReason::Expired, "订阅或设备授权已失效，请刷新账号或续费".into());
+    }
+    let now = now_secs();
+    let until = match lease_verdict(&inner, &panel::device_id(&state, &account.base), now) {
+        Some(Err(reason)) => return Terms::Stop(SuspendReason::Expired, reason),
+        Some(Ok(until)) => Some(until),
+        None => None,
+    };
+    if let Some(reason) = version_verdict(&inner, now) {
+        return Terms::Stop(SuspendReason::Outdated, reason);
+    }
+    match traffic_verdict(&inner, now) {
+        Some(reason) => Terms::Stop(SuspendReason::Traffic, reason),
+        None => Terms::Allowed { until },
+    }
+}
+
+/// 流量按天算的起点。没有限额时返回 None
+pub fn traffic_day_start(app: &AppHandle) -> Option<i64> {
+    let account = app.try_state::<AccountState>()?;
+    let inner = account.inner.lock().unwrap();
+    inner.cache.me.as_ref()?.traffic.as_ref().filter(|t| t.enabled).map(|t| traffic::day_start(t, now_secs()))
+}
+
+/// 流量用完、后台要求暂停：返回原因。签名凭证和实时用量任何一个说要停就停。
+fn traffic_verdict(inner: &Inner, now: i64) -> Option<String> {
+    let me = inner.cache.me.as_ref()?;
+    let signed = inner.lease_key.as_ref().zip(me.lease.as_deref()).and_then(|(key, lease)| crate::lease::verify(lease, key)).and_then(|c| c.tpu);
+    traffic::block(me.traffic.as_ref(), signed, inner.local_traffic, now)
+}
+
+/// 后台开了流量保护：账号订阅至少要上报流量合计。
+pub fn totals_required(app: &AppHandle) -> bool {
+    app.try_state::<AccountState>().is_some_and(|a| a.inner.lock().unwrap().cache.me.as_ref().and_then(|m| m.traffic.as_ref()).is_some_and(|t| t.enabled))
+}
+
+/// 上报后拿到的最新用量。状态有变化（超出、恢复）时马上刷新账号，换到新的签名凭证。
+pub fn adopt_traffic(app: &AppHandle, latest: Traffic) {
+    let Some(account) = app.try_state::<AccountState>() else { return };
+    let changed = {
+        let mut inner = account.inner.lock().unwrap();
+        let Some(me) = inner.cache.me.as_mut() else { return };
+        // 上报接口不管会员设置的开关，enabled 以账号接口为准
+        let enabled = me.traffic.as_ref().is_some_and(|t| t.enabled);
+        let before = me.traffic.as_ref().map(|t| (t.state.clone(), t.paused));
+        let latest = Traffic { enabled, ..latest };
+        let changed = before != Some((latest.state.clone(), latest.paused));
+        me.traffic = Some(latest);
+        changed
+    };
+    if changed {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move { let _ = refresh(&handle).await; });
+    } else {
+        emit(app);
+    }
+}
+
+/// 每 20 秒看一次账号订阅的实时用量：快用完、用完时提醒界面；用完且后台要求暂停时停代理，不等下一次上报。
+fn spawn_traffic_watch(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(TRAFFIC_INTERVAL).await;
+            watch_traffic(&app).await;
+        }
+    });
+}
+
+async fn watch_traffic(app: &AppHandle) {
+    let account = app.state::<AccountState>();
+    let Some(current) = account.inner.lock().unwrap().cache.me.as_ref().and_then(|m| m.traffic.clone()).filter(|t| t.enabled) else { return };
+    let state = app.state::<AppState>();
+    let now = now_secs();
+    let before = account.status();
+    let start = traffic::day_start(&current, now);
+    let managed = state.profiles.lock().unwrap().items.iter().find(|p| p.managed).cloned();
+    // 没有限额时不用看实时用量
+    let limited = current.day.limit > 0 || current.month.limit > 0;
+    if let Some(profile) = managed.clone().filter(|_| limited && (crate::core::is_alive(&state) || state.isolation.active())) {
+        if let Some(bytes) = panel::local_bytes(&state, &profile, start).await {
+            let mut inner = account.inner.lock().unwrap();
+            let floor = inner.local_traffic.filter(|l| l.from == start).map_or(0, |l| l.bytes);
+            // 同一天只增不减，中途清空统计不影响
+            inner.local_traffic = Some(Local { from: start, bytes: bytes.max(floor) });
+        }
+    }
+    let blocked = traffic_verdict(&account.inner.lock().unwrap(), now).is_some();
+    let was_blocked = account.inner.lock().unwrap().traffic_blocked;
+    if blocked != was_blocked {
+        account.inner.lock().unwrap().traffic_blocked = blocked;
+        if blocked {
+            // 停之前把刚用完的部分报上去，其他设备才能一起停。内核停了就读不到统计，所以先报；报不上也照样停
+            if let Some(id) = managed.filter(|p| p.panel.as_ref().is_some_and(|l| l.reporting())).map(|p| p.id) {
+                let _ = tokio::time::timeout(REPORT_BEFORE_STOP, panel::report(app, &id)).await;
+            }
+            enforce_access(app).await;
+        } else {
+            enforce_access(app).await;
+            let _ = refresh(app).await;
+        }
+    }
+    if account.status() != before {
+        emit(app);
     }
 }
 
@@ -948,27 +1173,42 @@ async fn pin_lease_key(app: &AppHandle) {
     account.inner.lock().unwrap().lease_key = Some(key);
 }
 
+/// 套餐有效，只是本机还没激活，或者改过密码要换新凭据。这时的凭证不允许使用，激活后才拿得到允许的凭证。
+fn needs_activation(me: &Me) -> bool {
+    matches!(me.subscription.status.as_str(), "active" | "expiring")
+        && me.device.as_ref().is_some_and(|d| d.status == "activation_required" || (d.status == "active" && d.credentials_refresh_required))
+}
+
 /// 刚从后台拿到新状态：凭证不允许就清空托管订阅，允许才去导入或更新。
+/// 还没激活的先激活，再按新凭证判断：反过来的话，刚登录的设备永远激活不了，改密码也会先把代理停掉。
 async fn reconcile(app: &AppHandle, me: &Me) {
-    if enforce_access(app).await {
+    if needs_activation(me) {
         sync_subscription(app, me).await;
+        enforce_access(app).await;
+    } else if enforce_access(app).await {
+        sync_subscription(app, me).await;
+    }
+    if totals_required(app) {
+        panel::require_managed_totals(app, me.device.as_ref().is_some_and(|d| d.status == "active"));
     }
 }
 
-/// 按有效期凭证执行：到期、停用、离线太久时停代理并删托管订阅；版本太旧（过了强制更新时间）时只停代理，
-/// 订阅留着，更新后直接能用。原因记下来给界面显示。返回现在能不能用。
+/// 按有效期凭证执行：到期、停用、离线太久时停代理并删托管订阅；版本太旧（过了强制更新时间）或流量用完时只停代理，
+/// 订阅留着，更新后或到下一个周期直接能用。原因记下来给界面显示。返回托管订阅要不要继续同步。
 /// 同时把“见过的最晚时间”往前推，用来发现系统时间被往回调或停住。
 async fn enforce_access(app: &AppHandle) -> bool {
     let Some(account) = app.try_state::<AccountState>() else { return true };
     let device = panel::device_id(&app.state::<AppState>(), &account.base);
     let now = now_secs();
-    let (verdict, outdated, save) = {
+    let (verdict, stopped, save) = {
         let mut inner = account.inner.lock().unwrap();
         // 先判断再推进：刚拿到新凭证时 max_seen 取签发时间，不会把“本机时间比服务器慢一点”误判成回拨
         let verdict = lease_verdict(&inner, &device, now);
         let save = tick_seen(&mut inner, now);
         let outdated = version_verdict(&inner, now);
-        (verdict, outdated, save)
+        let traffic = traffic_verdict(&inner, now);
+        inner.traffic_blocked = traffic.is_some();
+        (verdict, outdated.map(|r| (r, true)).or_else(|| traffic.map(|r| (r, false))), save)
     };
     if save {
         save_cache(app);
@@ -977,6 +1217,9 @@ async fn enforce_access(app: &AppHandle) -> bool {
         Some(Err(reason)) => Some(reason),
         _ => None,
     };
+    // 先记下原因再停：停的过程中界面就能看到为什么
+    let sync = expired.is_none() && !stopped.as_ref().is_some_and(|(_, outdated)| *outdated);
+    account.inner.lock().unwrap().access_block = expired.clone().or(stopped.as_ref().map(|(reason, _)| reason.clone()));
     if expired.is_some() {
         let has_managed = app.state::<AppState>().profiles.lock().unwrap().items.iter().any(|p| p.managed);
         if has_managed {
@@ -984,15 +1227,15 @@ async fn enforce_access(app: &AppHandle) -> bool {
                 log::warn!("停用托管订阅失败: {e}");
             }
         }
-    } else if outdated.is_some() {
+    } else if stopped.is_some() {
         if let Err(e) = stop_managed(app).await {
             log::warn!("停止代理失败: {e}");
         }
     }
-    let blocked = expired.or(outdated);
-    let ok = blocked.is_none();
-    account.inner.lock().unwrap().access_block = blocked;
-    ok
+    // 严格隔离里的账号节点跟着暂停或恢复；隔离本身不解除
+    crate::isolation::sync_access_soon(app);
+    // 流量用完只停代理：订阅内容、换凭据这些照常同步，恢复后直接能用
+    sync
 }
 
 /// 正在用托管订阅时停掉代理，订阅本身不动。
@@ -1062,6 +1305,7 @@ async fn refresh(app: &AppHandle) -> Result<AccountStatus, String> {
             {
                 let mut inner = account.inner.lock().unwrap();
                 inner.cache.me = Some(me.clone());
+                inner.cache.last_account = me.member.username.clone();
                 inner.offline = false;
                 inner.last_error = None;
             }
@@ -1114,19 +1358,19 @@ pub async fn account_config(app: AppHandle) -> Result<ServerConfig, String> {
 }
 
 #[tauri::command]
-pub async fn account_login(app: AppHandle, account: String, password: String) -> Result<AccountStatus, String> {
+pub async fn account_login(app: AppHandle, account: String, password: String) -> Result<AccountStatus, CommandError> {
     let outcome = client(&app)?.login(account.trim(), &password).await?;
-    adopt_login(&app, outcome).await
+    Ok(adopt_login(&app, outcome).await?)
 }
 
 #[tauri::command]
-pub async fn account_register(app: AppHandle, username: String, password: String, email: String, invite_code: String) -> Result<AccountStatus, String> {
+pub async fn account_register(app: AppHandle, username: String, password: String, email: String, invite_code: String) -> Result<AccountStatus, CommandError> {
     let outcome = client(&app)?.register(username.trim(), &password, email.trim(), invite_code.trim()).await?;
-    adopt_login(&app, outcome).await
+    Ok(adopt_login(&app, outcome).await?)
 }
 
 #[tauri::command]
-pub async fn account_forgot(app: AppHandle, account: String) -> Result<String, String> {
+pub async fn account_forgot(app: AppHandle, account: String) -> Result<String, CommandError> {
     Ok(client(&app)?.forgot(account.trim()).await?)
 }
 
@@ -1142,14 +1386,102 @@ pub async fn account_devices(app: AppHandle) -> Result<Value, String> {
     Ok(c.devices(&token).await?)
 }
 
+/// 激活本设备。replace_link 为名额满时让出名额的设备链接。
 #[tauri::command]
-pub async fn account_activate(app: AppHandle) -> Result<AccountStatus, String> {
+pub async fn account_activate(app: AppHandle, replace_link: Option<String>) -> Result<AccountStatus, String> {
     let account = app.try_state::<AccountState>().ok_or("这个版本没有启用账号")?;
     let me = account.inner.lock().unwrap().cache.me.clone().ok_or("请先登录")?;
-    sync_managed(&app, &me, true).await?;
+    sync_managed(&app, &me, true, replace_link.as_deref()).await?;
+    // 激活前的凭证不允许使用，换一份新的；顺便恢复因为设备失效暂停的上报
+    refresh(&app).await?;
     app.state::<AccountState>().inner.lock().unwrap().sync_error = None;
     emit(&app);
     Ok(app.state::<AccountState>().status())
+}
+
+fn current_token(app: &AppHandle) -> Result<String, CommandError> {
+    let account = app.try_state::<AccountState>().ok_or("这个版本没有启用账号")?;
+    let token = account.inner.lock().unwrap().token.clone();
+    token.ok_or_else(|| CommandError { code: "session_invalid".into(), message: "请先登录".into(), retry_after: None })
+}
+
+/// 账号操作返回的最新账号：写进缓存并按它同步订阅。操作期间换了账号就不采用。
+async fn adopt_me(app: &AppHandle, token: &str, me: Me) -> AccountStatus {
+    let account = app.state::<AccountState>();
+    if account.inner.lock().unwrap().token.as_deref() == Some(token) {
+        account.inner.lock().unwrap().cache.me = Some(me.clone());
+        save_cache(app);
+        reconcile(app, &me).await;
+        emit(app);
+    }
+    account.status()
+}
+
+/// 改密码。其他设备和网页的登录全部失效；本机换上新令牌，并自动换新的拉取、上报凭据，代理不断。
+#[tauri::command]
+pub async fn account_change_password(app: AppHandle, current_password: String, new_password: String) -> Result<AccountStatus, CommandError> {
+    let token = current_token(&app)?;
+    let outcome = client(&app)?.change_password(&token, &current_password, &new_password).await?;
+    Ok(adopt_login(&app, outcome).await?)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountResult {
+    pub status: AccountStatus,
+    pub message: String,
+}
+
+#[tauri::command]
+pub async fn account_change_email(app: AppHandle, email: String, current_password: String) -> Result<AccountResult, CommandError> {
+    let token = current_token(&app)?;
+    let (me, sent) = client(&app)?.change_email(&token, email.trim(), &current_password).await?;
+    let message = match (me.member.email.is_empty(), sent) {
+        (true, _) => "已解绑邮箱".to_string(),
+        (false, true) => format!("邮箱已保存，验证邮件已发到 {}", me.member.email),
+        (false, false) => "邮箱已保存".to_string(),
+    };
+    Ok(AccountResult { status: adopt_me(&app, &token, me).await, message })
+}
+
+#[tauri::command]
+pub async fn account_send_verify_mail(app: AppHandle) -> Result<String, CommandError> {
+    let token = current_token(&app)?;
+    Ok(client(&app)?.send_verify_mail(&token).await?)
+}
+
+/// 兑换卡密。成功后自动激活本设备并导入订阅。
+#[tauri::command]
+pub async fn account_redeem(app: AppHandle, code: String) -> Result<AccountResult, CommandError> {
+    let token = current_token(&app)?;
+    let (me, message) = client(&app)?.redeem(&token, code.trim()).await?;
+    Ok(AccountResult { status: adopt_me(&app, &token, me).await, message })
+}
+
+/// 用户中心、购买页等网页的地址。后台支持时是一次性登录地址，打开就是登录状态；不支持或失败时是普通地址。
+/// 只返回账号服务自己的地址。
+#[tauri::command]
+pub async fn account_web_url(app: AppHandle, target: String) -> Result<String, CommandError> {
+    let token = current_token(&app)?;
+    let account = app.state::<AccountState>();
+    let me = account.inner.lock().unwrap().cache.me.clone().ok_or("请先登录")?;
+    let plain = match target.as_str() {
+        "member" => me.links.member.clone(),
+        "shop" => me.links.shop.clone(),
+        "ticket" => me.links.member.replace("/member.php", "/ticket.php"),
+        _ => return Err("不支持打开这个页面".into()),
+    };
+    if !me.features.iter().any(|f| f == "web_login") {
+        return Ok(plain);
+    }
+    match client(&app)?.web_login(&token, &target).await {
+        Ok(url) if account.trusted().iter().any(|base| crate::endpoints::same_origin(&url, base)) => Ok(url),
+        Ok(_) => Err("账号服务返回了不认识的地址".into()),
+        Err(e) => {
+            log::warn!("获取网页登录地址失败: {e}");
+            Ok(plain)
+        }
+    }
 }
 
 #[tauri::command]
@@ -1199,14 +1531,19 @@ pub async fn account_logout(app: AppHandle) -> Result<AccountStatus, String> {
             endpoints: inner.cache.endpoints.take(),
             endpoints_version: inner.cache.endpoints_version,
             active_endpoint: std::mem::take(&mut inner.cache.active_endpoint),
+            last_account: std::mem::take(&mut inner.cache.last_account),
             ..AccountCache::default()
         };
+        inner.local_traffic = None;
+        inner.traffic_blocked = false;
+        inner.access_block = None;
         inner.resources = None;
         inner.offline = false;
         inner.last_error = None;
         inner.sync_error = None;
     }
     save_cache(&app);
+    crate::isolation::sync_access_soon(&app);
     emit(&app);
     store_result?;
     Ok(account.status())
@@ -1371,6 +1708,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_valid_plan_on_an_unactivated_device_needs_activation() {
+        let me = |status: &str, device: &str, refresh: bool| Me {
+            subscription: SubscriptionView { status: status.into(), ..Default::default() },
+            device: Some(DeviceView { status: device.into(), credentials_refresh_required: refresh, ..Default::default() }),
+            ..Default::default()
+        };
+        // 刚登录或刚兑换、改过密码：凭证还不允许，要先激活
+        assert!(needs_activation(&me("active", "activation_required", false)));
+        assert!(needs_activation(&me("expiring", "activation_required", false)));
+        assert!(needs_activation(&me("active", "active", true)));
+        // 已经激活的按凭证判断；到期、停用、名额满、被移除的不自动激活
+        for (status, device, refresh) in [("active", "active", false), ("expired", "activation_required", false), ("none", "activation_required", false), ("disabled", "active", true), ("active", "limit_reached", false), ("active", "revoked", true)] {
+            assert!(!needs_activation(&me(status, device, refresh)), "{status} {device}");
+        }
+        // 旧后台没有设备信息
+        assert!(!needs_activation(&Me { subscription: SubscriptionView { status: "active".into(), ..Default::default() }, ..Default::default() }));
+    }
+
+    #[test]
     fn status_exposes_how_long_a_lease_lasts_but_never_the_token() {
         use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
         let pair = Ed25519KeyPair::from_seed_unchecked(&[3; 32]).unwrap();
@@ -1400,8 +1756,8 @@ mod tests {
 
     #[test]
     fn only_session_invalid_forces_relogin() {
-        assert!(AccountError::Api { status: 401, code: "session_invalid".into(), message: "".into() }.is_session_invalid());
-        assert!(!AccountError::Api { status: 401, code: "invalid_credentials".into(), message: "".into() }.is_session_invalid());
-        assert!(!AccountError::Api { status: 403, code: "device_revoked".into(), message: "".into() }.is_session_invalid());
+        assert!(AccountError::Api { status: 401, code: "session_invalid".into(), message: "".into(), retry_after: None }.is_session_invalid());
+        assert!(!AccountError::Api { status: 401, code: "invalid_credentials".into(), message: "".into(), retry_after: None }.is_session_invalid());
+        assert!(!AccountError::Api { status: 403, code: "device_revoked".into(), message: "".into(), retry_after: None }.is_session_invalid());
     }
 }

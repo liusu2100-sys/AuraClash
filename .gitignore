@@ -1,6 +1,7 @@
 node_modules
 dist
 src-tauri/target
+guard/target
 src-tauri/gen/schemas
 src-tauri/binaries/aura-core-*
 src-tauri/binaries/aura-guard-*

@@ -14,6 +14,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # 安装包必须打开。关掉时界面会去连 tauri.conf.json 里的 devUrl（本机 1420 端口）。
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# 只给隔离实测用：连测试用的假隔离服务。安装包不打开
+isolation-test = []
 
 # 登录时的人机验证要算 PBKDF2，调试构建不优化会慢几十倍
 [profile.dev.package.sha2]
@@ -28,6 +30,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1.0.104"
+aura-guard-engine = { path = "../guard" }
 # 有效期凭证的 Ed25519 验签。rustls 已经在用它，这里不会多编译一份
 aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23.1"
@@ -73,6 +76,9 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_JobObjects",
   "Win32_System_Threading",
 ] }
+
+[dev-dependencies]
+aura-guard-engine = { path = "../guard", features = ["fake"] }
 
 # 界面外壳不是性能热点，优先压缩体积。panic 保持默认的 unwind，不改成 abort
 [profile.release]

@@ -173,7 +173,7 @@ export function Segmented<T extends string>({ value, onChange, options, size = '
 }
 
 // ===== Inputs =====
-const fieldCls = 'w-full rounded-lg border border-line-strong bg-surface px-2.5 text-[13px] text-fg placeholder:text-subtle transition-colors focus:border-accent focus:outline-none disabled:opacity-60';
+const fieldCls = 'w-full rounded-lg border border-line-strong bg-surface px-2.5 text-[13px] text-fg placeholder:text-subtle transition-colors focus:border-accent focus:outline-none disabled:opacity-60 aria-invalid:border-bad';
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { icon?: ReactNode }>(function Input({ className, icon, ...rest }, ref) {
   if (!icon) return <input ref={ref} className={cn(fieldCls, 'h-8', className)} {...rest} />;

@@ -186,7 +186,7 @@ async fn core_usage_reported_to_netboard() {
     assert_eq!(link.report_url, format!("{base}/aura_report.php?t={token}"));
     assert_eq!(link.interval, 300);
 
-    let body = panel::build_payload(&device, panel::consent::BASIC, panel::build_hours(&exported, panel::consent::BASIC));
+    let body = panel::build_payload(&device, panel::consent::BASIC, panel::build_hours(&exported, panel::consent::BASIC, 0));
     let resp = api
         .post(&link.report_url)
         .header("X-Aura-Device", &device)

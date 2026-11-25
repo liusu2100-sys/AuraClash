@@ -1,0 +1,135 @@
+name: 测试版构建
+
+# 推送 test/ 开头的分支时，在 Linux 和 Windows 上跑测试并打出安装包，放在这次运行的 Artifacts 里，不发版。
+# macOS 在开发机上测，这里不跑（私有仓库的 macOS 分钟数按 10 倍算）。
+on:
+  push:
+    branches: ['test/**']
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 打包用 22.04，这里用同一个系统，免得测试和安装包用的库版本不一样
+        platform: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            guard
+      - name: 安装 Linux 依赖
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci
+      - name: Go 测试
+        working-directory: core
+        run: go vet ./... && go test ./...
+      - name: 构建内核
+        run: npm run core:build
+      - name: 前端测试与类型检查
+        run: npm run typecheck && npm test
+      - name: 构建前端
+        run: npm run build
+      - name: 隔离引擎
+        working-directory: guard
+        run: cargo test --locked --features fake && cargo clippy --locked --all-targets --features fake -- -D warnings
+      - name: 客户端测试
+        working-directory: src-tauri
+        run: cargo test --locked
+      - name: 客户端静态检查
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings && cargo clippy --locked --all-targets --features isolation-test -- -D warnings
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: package
+      - name: 安装 Linux 依赖
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci
+      - name: 构建内核
+        run: npm run core:build
+        env:
+          TAURI_TARGET_TRIPLE: ${{ matrix.target }}
+      - name: 打包
+        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AuraClash-${{ matrix.bundles }}-x64
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb
+            src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  # 在真正的 Debian 13 里装一遍：依赖装得上、内核能跑
+  install-debian13:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: AuraClash-deb-x64
+          path: deb
+      - name: 在 Debian 13 容器里安装
+        run: |
+          DEB=$(find deb -name '*.deb' | head -1)
+          cp "$DEB" app.deb
+          docker run --rm -v "$PWD/app.deb:/app.deb:ro" debian:13 bash -ec '
+            apt-get update -q >/dev/null
+            apt-get install -y -q /app.deb >/dev/null
+            dpkg -L aura-clash 2>/dev/null | grep -E "/usr/bin/" || dpkg -c /app.deb | grep usr/bin
+            /usr/bin/aura-core -v
+            ldd /usr/bin/auraclash | grep -i "not found" && exit 1 || echo 依赖齐全
+          '

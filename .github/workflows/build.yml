@@ -51,6 +51,15 @@ jobs:
       - name: Rust 静态检查
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: 隔离引擎测试（假平台，不碰系统设置）
+        working-directory: guard
+        run: |
+          cargo test --locked --features fake
+          cargo clippy --locked --all-targets --features fake -- -D warnings
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: 隔离测试版静态检查
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets --features isolation-test -- -D warnings
       - name: 界面自动化测试
         run: |
           npx playwright install --with-deps chromium
@@ -101,6 +110,9 @@ jobs:
       - name: Rust 静态检查
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: 隔离引擎测试（假平台，不碰系统设置）
+        working-directory: guard
+        run: cargo test --locked --features fake
 
   # 真实界面 + 真实 Rust + 真实内核。Linux 单实例靠 D-Bus，要有会话总线
   app-e2e:

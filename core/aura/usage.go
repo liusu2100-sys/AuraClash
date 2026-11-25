@@ -34,6 +34,11 @@ const (
 	KindDirect  = "direct"
 	KindReject  = "reject"
 	KindUnknown = "unknown" // 未能归属到连接的零散流量（存活不足一秒的短连接）
+	// KindMetered 是清空统计后为账号订阅留下的每小时合计，没有节点、应用、域名。
+	// 只用于上报流量合计，界面上查不到
+	KindMetered = "metered"
+	// 清空统计时合计保留多久（和上报的最长补报时间一致）
+	meteredKeepHours = 8 * 24
 )
 
 // UsageKey 是一条聚合记录的维度。
@@ -433,24 +438,66 @@ func (s *UsageStore) prune() {
 	}
 }
 
-// Clear 删除全部统计数据。
-func (s *UsageStore) Clear() error {
+// Clear 删除全部统计数据。keep 里的订阅（账号订阅）最近 8 天经代理的每小时合计留着，
+// 否则清空一次，服务商统计的流量合计就会变小。留下的只有小时和上下行字节数。
+func (s *UsageStore) Clear(keep ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	metered := s.metered(keep)
 	s.days = map[string]usageDay{}
 	s.dirty = map[string]bool{}
-	if s.dir == "" {
-		return nil
-	}
-	entries, _ := os.ReadDir(s.dir)
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".json") {
-			if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil {
-				return err
+	if s.dir != "" {
+		entries, _ := os.ReadDir(s.dir)
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".json") {
+				if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	for k, v := range metered {
+		name := dayOf(k.Hour)
+		s.day(name)[k] = v
+		s.dirty[name] = true
+	}
+	for name := range s.dirty {
+		if err := s.write(name, s.days[name]); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// metered 汇总要保留的每小时合计；调用方需持有锁。
+func (s *UsageStore) metered(keep []string) map[UsageKey]*UsageValue {
+	out := map[UsageKey]*UsageValue{}
+	if len(keep) == 0 {
+		return out
+	}
+	tags := map[string]bool{}
+	for _, t := range keep {
+		if t != "" {
+			tags[t] = true
+		}
+	}
+	now := hourOf(s.now())
+	from := now - meteredKeepHours*3600
+	for h := from / 86400 * 86400; h <= now; h += 86400 {
+		for k, v := range s.day(dayOf(h)) {
+			if k.Hour < from || !tags[k.Tag] || (k.Kind != KindProxy && k.Kind != KindMetered) {
+				continue
+			}
+			key := UsageKey{Hour: k.Hour, Tag: k.Tag, Kind: KindMetered}
+			if out[key] == nil {
+				out[key] = &UsageValue{}
+			}
+			out[key].Up += v.Up
+			out[key].Down += v.Down
+			out[key].Conns += v.Conns
+		}
+	}
+	return out
 }
 
 // each 遍历 [from, to) 之间的记录。
@@ -522,7 +569,8 @@ func (s *UsageStore) Query(q UsageQuery) UsageResult {
 	res := UsageResult{ByKind: map[string]UsageValue{}}
 	groups := map[string]*UsageValue{}
 	s.each(q.From, q.To, func(k UsageKey, v UsageValue) {
-		if q.Tag != "" && k.Tag != q.Tag {
+		// 清空后留下的合计不在界面上显示，只有明确查它的时候才返回
+		if (q.Tag != "" && k.Tag != q.Tag) || (k.Kind == KindMetered && q.Kind != KindMetered) {
 			return
 		}
 		kv := res.ByKind[k.Kind]
@@ -570,7 +618,7 @@ func (s *UsageStore) Query(q UsageQuery) UsageResult {
 	return res
 }
 
-// UsageHour 是上报用的单小时汇总，只含经代理节点的流量。
+// UsageHour 是上报用的单小时汇总，只含经代理节点的流量（含清空统计后留下的合计）。
 type UsageHour struct {
 	Hour     int64                 `json:"h"`
 	Total    UsageValue            `json:"total"`
@@ -592,7 +640,7 @@ func addTo(m map[string]UsageValue, key string, v UsageValue) {
 func (s *UsageStore) Export(from, to int64, tag string) []UsageHour {
 	hours := map[int64]*UsageHour{}
 	s.each(from, to, func(k UsageKey, v UsageValue) {
-		if k.Kind != KindProxy || (tag != "" && k.Tag != tag) {
+		if (k.Kind != KindProxy && k.Kind != KindMetered) || (tag != "" && k.Tag != tag) {
 			return
 		}
 		h := hours[k.Hour]
@@ -602,6 +650,9 @@ func (s *UsageStore) Export(from, to int64, tag string) []UsageHour {
 			hours[k.Hour] = h
 		}
 		h.Total = UsageValue{h.Total.Up + v.Up, h.Total.Down + v.Down, h.Total.Conns + v.Conns}
+		if k.Kind == KindMetered {
+			return
+		}
 		addTo(h.Node, k.Node, v)
 		addTo(h.Category, k.Category, v)
 		addTo(h.Process, k.Process, v)
@@ -657,8 +708,8 @@ func handleUsageContext(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"tag": Usage.Tag()})
 }
 
-func handleUsageClear(w http.ResponseWriter, _ *http.Request) {
-	if err := Usage.Clear(); err != nil {
+func handleUsageClear(w http.ResponseWriter, r *http.Request) {
+	if err := Usage.Clear(r.URL.Query()["keep"]...); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

@@ -33,6 +33,7 @@ import type { Notice } from '../lib/types';
 import { daysUntil, formatBytes, formatRelative } from '../lib/format';
 import { ConsentDialog, PanelStatus } from '../components/panel';
 import type { AuraSubConfig, PipelineReport, Profile, SubSource } from '../lib/types';
+import { openExternal } from '../lib/external';
 
 const YamlEditor = lazy(() => import('../components/YamlEditor'));
 
@@ -155,7 +156,7 @@ function ProfileCard({ p, active, onEdit, onOptions, onExtend, onQr, dragProps }
             <Settings2 className="size-3.5" />
           </IconButton>
           {p.homeUrl && (
-            <IconButton label="打开机场首页" onClick={() => window.open(p.homeUrl, '_blank')}>
+            <IconButton label="打开机场首页" onClick={() => void openExternal(p.homeUrl)}>
               <ExternalLink className="size-3.5" />
             </IconButton>
           )}

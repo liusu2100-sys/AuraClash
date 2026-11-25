@@ -93,6 +93,14 @@ export async function createTauriBackend(): Promise<Backend> {
     recoverGuardService: () => invoke('recover_guard_service'),
     uninstallGuardService: () => invoke('uninstall_guard_service'),
     disableProtection: () => invoke('disable_protection'),
+    isolationStatus: () => invoke('isolation_status'),
+    isolationCandidates: () => invoke('isolation_candidates'),
+    isolationEnable: (nodes, lanPorts, consent) => invoke('isolation_enable', { nodes, lanPorts, consent }),
+    isolationDisable: () => invoke('isolation_disable'),
+    isolationRetry: () => invoke('isolation_retry'),
+    isolationSetNodes: (nodes) => invoke('isolation_set_nodes', { nodes }),
+    isolationSetLan: (ports) => invoke('isolation_set_lan', { ports }),
+    isolationRecover: () => invoke('isolation_recover'),
     connectProxy: () => invoke('connect_proxy'),
     disconnectProxy: () => invoke('disconnect_proxy'),
     restartCore: () => invoke('restart_core'),
@@ -127,7 +135,12 @@ export async function createTauriBackend(): Promise<Backend> {
     accountForgot: (account) => invoke('account_forgot', { account }),
     accountRefresh: () => invoke('account_refresh'),
     accountDevices: () => invoke('account_devices'),
-    accountActivate: () => invoke('account_activate'),
+    accountActivate: (replaceLink) => invoke('account_activate', { replaceLink }),
+    accountChangePassword: (currentPassword, newPassword) => invoke('account_change_password', { currentPassword, newPassword }),
+    accountChangeEmail: (email, currentPassword) => invoke('account_change_email', { email, currentPassword }),
+    accountSendVerifyMail: () => invoke('account_send_verify_mail'),
+    accountRedeem: (code) => invoke('account_redeem', { code }),
+    accountWebUrl: (target) => invoke('account_web_url', { target }),
     accountNetworkGrant: () => invoke('account_network_grant'),
     accountRevokeDevice: (id) => invoke('account_revoke_device', { id }),
     accountLogout: () => invoke('account_logout'),
@@ -212,6 +225,6 @@ export async function createTauriBackend(): Promise<Backend> {
       for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') params.set(k, String(v));
       return req('aura', `/aura/usage?${params}`);
     },
-    usageClear: () => req('aura', '/aura/usage', { method: 'DELETE' }),
+    usageClear: (keep = []) => req('aura', `/aura/usage?${new URLSearchParams(keep.map((id) => ['keep', id]))}`, { method: 'DELETE' }),
   };
 }

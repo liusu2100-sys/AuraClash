@@ -244,10 +244,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "aura-guard-engine"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "auraclash"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "aura-guard-engine",
  "aws-lc-rs",
  "base64 0.23.1",
  "if-addrs",

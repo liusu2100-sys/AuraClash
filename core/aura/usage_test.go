@@ -204,3 +204,57 @@ func TestRejectCountedOnceAndKeptPrivate(t *testing.T) {
 		}
 	}
 }
+
+// 清空统计后，账号订阅的每小时合计还要能上报，但不带任何明细，界面上也查不到
+func TestClearKeepsOnlyMeteredTotalsOfManagedSubscription(t *testing.T) {
+	env := &fakeEnv{now: time.Date(2026, 10, 28, 9, 15, 0, 0, time.UTC)}
+	s := testStore(t, env)
+	from, to := env.now.Unix()-3600, env.now.Unix()+3600
+	use := func(tag, id string, up, down int64) {
+		s.SetTag(tag)
+		info := newInfo([]string{"香港 01", "节点选择"}, "GeoSite", "youtube", "www.youtube.com", "Safari")
+		env.conns = []*fakeTracker{{id: id, info: info}}
+		s.Tick()
+		info.UploadTotal.Add(up)
+		info.DownloadTotal.Add(down)
+		s.Tick()
+		env.conns = nil
+		s.Tick()
+	}
+	use("managed", "a", 100, 900)
+	use("own", "b", 10, 90)
+	if err := s.Clear("managed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Query(UsageQuery{From: from, To: to}); got.Total.Down != 0 || len(got.ByKind) != 0 {
+		t.Fatalf("清空后界面不该再有数据：%+v", got)
+	}
+	if out := s.Export(from, to, "own"); len(out) != 0 {
+		t.Fatalf("自己导入的订阅要清干净：%+v", out)
+	}
+	check := func(store *UsageStore, up, down int64) {
+		t.Helper()
+		out := store.Export(from, to, "managed")
+		if len(out) != 1 || out[0].Total.Up != up || out[0].Total.Down != down {
+			t.Fatalf("合计不对：%+v", out)
+		}
+		if len(out[0].Node)+len(out[0].Category)+len(out[0].Process)+len(out[0].Domain) != 0 {
+			t.Fatalf("留下了明细：%+v", out[0])
+		}
+	}
+	check(s, 100, 900)
+	// 再清一次、重新打开都不丢
+	if err := s.Clear("managed"); err != nil {
+		t.Fatal(err)
+	}
+	check(s, 100, 900)
+	s2 := testStore(t, env)
+	s2.dir = s.dir
+	check(s2, 100, 900)
+	// 之后的新流量继续累加
+	use("managed", "c", 1, 2)
+	out := s.Export(from, to, "managed")
+	if len(out) != 1 || out[0].Total.Up != 101 || out[0].Total.Down != 902 || len(out[0].Node) != 1 {
+		t.Fatalf("清空后的新流量没有累加：%+v", out)
+	}
+}

@@ -233,6 +233,7 @@ pub async fn start(state: &AppState) -> Result<CoreStatus, String> {
     }
     #[cfg(desktop)]
     {
+        crate::isolation::assert_normal_allowed(state)?;
         state.user_stopped.store(false, std::sync::atomic::Ordering::SeqCst);
         stop(state);
         set_status(state, |s| {
@@ -346,7 +347,8 @@ async fn spawn_and_wait(state: &AppState) -> Result<String, String> {
 /// 热重载：内核运行中则通过 PUT /configs 应用，否则直接启动。
 pub async fn reload(state: &AppState) -> Result<CoreStatus, String> {
     if !is_alive(state) {
-        if user_stopped(state) {
+        // 手动停止了，或者严格隔离开着：只保存，不启动
+        if user_stopped(state) || state.isolation.active() {
             return Ok(state.status.lock().unwrap().clone());
         }
         return start(state).await;
