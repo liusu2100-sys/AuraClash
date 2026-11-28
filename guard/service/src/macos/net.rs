@@ -75,9 +75,15 @@ pub fn foreign_capture(ours: Option<&str>) -> Option<String> {
     capturing(&String::from_utf8_lossy(&out), ours).map(|name| format!("虚拟网卡 {name} 正在接管公网"))
 }
 
-/// 开启前的检查
+/// 开启前的检查：只拦系统 VPN（ipsec、ppp），它们不会自己消失。
+/// utun 上的接管可能就是 AuraClash 普通模式的 TUN，开启流程会先停掉它，等启动隔离内核前再查（foreign_capture），和 Linux 一样
 pub fn conflict() -> Option<String> {
-    foreign_capture(None).map(|what| format!("别的 VPN 或代理：{what}"))
+    let out = run::check("netstat", &["-rn", "-f", "inet"], None).ok()?;
+    system_vpn(&String::from_utf8_lossy(&out)).map(|name| format!("系统 VPN（{name}）正在接管公网，请先断开"))
+}
+
+pub fn system_vpn(table: &str) -> Option<String> {
+    capturing(table, None).filter(|name| !name.starts_with("utun"))
 }
 
 #[cfg(test)]
@@ -118,5 +124,8 @@ mod tests {
         assert_eq!(capturing(&vpn, Some("utun4")), None, "自己的不算");
         let ipsec = format!("{table}default            link#20            UCSIg              ipsec0\n");
         assert_eq!(capturing(&ipsec, None).as_deref(), Some("ipsec0"));
+        // 开启前只拦系统 VPN；utun 上的（可能是普通模式的 TUN）等启动隔离内核前再查
+        assert_eq!(system_vpn(&ipsec).as_deref(), Some("ipsec0"));
+        assert_eq!(system_vpn(&vpn), None);
     }
 }

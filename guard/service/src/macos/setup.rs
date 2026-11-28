@@ -36,6 +36,8 @@ fn install_inner(args: &[String]) -> Result<(), String> {
     if !core.is_file() {
         return Err(format!("没有找到 {}", core.display()));
     }
+    // 先查程序能不能授权，不能就什么都不动
+    auth::check_program(&client)?;
     make_program_dir()?;
     ensure_user()?;
     stop();

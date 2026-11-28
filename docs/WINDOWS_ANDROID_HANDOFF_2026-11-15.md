@@ -87,7 +87,7 @@ npm run tauri dev
 
 私有仓库需要本人 GitHub 访问权限，通过 Git Credential Manager 或 SSH 登录；不要把访问 token 写进 URL、文档或源码。
 
-在 Windows 不要运行 `npm run guard:build`，它只构建 Swift/macOS 助手。也不要从 Mac 复制 `node_modules`、`target`、`dist` 或内核二进制；请在 Windows 重新安装并构建。x64 Windows 预期生成 `src-tauri/binaries/aura-core-x86_64-pc-windows-msvc.exe`。
+在 Windows 不要运行 `npm run isolation:build`，它只构建 macOS 的隔离服务（原来的 `guard:build` 已删除）。也不要从 Mac 复制 `node_modules`、`target`、`dist` 或内核二进制；请在 Windows 重新安装并构建。x64 Windows 预期生成 `src-tauri/binaries/aura-core-x86_64-pc-windows-msvc.exe`。
 
 ### 已有克隆更新
 
@@ -189,4 +189,4 @@ Android SDK/NDK/JDK 的选择遵循项目 Gradle 配置和 Tauri 官方要求，
 
 现有 GitHub 构建工作流的 push 触发是 `main` 和版本标签，PR 也会触发；仅推送 `dev` 不代表 CI 已经运行或通过。正式发布仍需分别验证平台安装包及实机网络行为。
 
-相关文档：[连接状态与恢复](CONNECTION_SERVICE.md)、[Claude 专用线路](CLAUDE_ROUTING.md)、[macOS 助手](MACOS_GUARD.md)、[TUN 服务规划](TUN_SERVICE_PLAN.md)、[Netboard 接口](ACCOUNT_API.md)。
+相关文档：[连接状态与恢复](CONNECTION_SERVICE.md)、[Claude 专用线路](CLAUDE_ROUTING.md)、[严格隔离](NETWORK_ISOLATION.md)（macOS 助手已于 2026-11-28 删除，由严格隔离取代）、[TUN 服务规划](TUN_SERVICE_PLAN.md)、[Netboard 接口](ACCOUNT_API.md)。

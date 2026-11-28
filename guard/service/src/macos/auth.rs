@@ -41,16 +41,22 @@ pub fn parse(bytes: &[u8]) -> Allowed {
     list
 }
 
+/// 程序能不能被授权：签名有效、开了 hardened runtime。安装前先查，不合格就什么都不动
+pub fn check_program(program: &Path) -> Result<(PathBuf, sign::Signature), String> {
+    let program = fs::canonicalize(program).map_err(|_| "找不到 AuraClash 程序")?;
+    let signature = sign::of_file(&program).ok_or("AuraClash 程序没有有效的签名")?;
+    if !signature.runtime {
+        return Err("AuraClash 程序没有开启 hardened runtime。开发版装不了隔离服务，请使用正式打包的版本".into());
+    }
+    Ok((program, signature))
+}
+
 /// 授权一个用户用这个程序。程序只留最新的一份
 pub fn allow(uid: u32, program: &Path) -> Result<(), String> {
     if uid == 0 {
         return Err("不能授权给 root".into());
     }
-    let program = fs::canonicalize(program).map_err(|_| "找不到 AuraClash 程序")?;
-    let signature = sign::of_file(&program).ok_or("AuraClash 程序没有有效的签名")?;
-    if !signature.runtime {
-        return Err("AuraClash 程序没有开启 hardened runtime，请使用正式打包的版本".into());
-    }
+    let (program, signature) = check_program(program)?;
     let mut list = read();
     list.users.insert(uid);
     list.programs = BTreeMap::from([(program.to_string_lossy().into_owned(), signature.cdhash)]);
@@ -102,6 +108,17 @@ mod tests {
         assert_eq!(list.users, BTreeSet::from([501]), "root 不进名单");
         assert_eq!(list.programs.len(), 1, "摘要格式不对的丢掉");
         assert_eq!(parse(b"nonsense"), Allowed::default());
+    }
+
+    /// 打好的安装包能被授权。要先打包：
+    /// AURA_TEST_APP=src-tauri/target/<目标>/release/bundle/macos/AuraClash.app cargo test -- --ignored packaged_app
+    #[test]
+    #[ignore = "要先打包，设 AURA_TEST_APP"]
+    fn packaged_app_can_be_authorized() {
+        let app = std::path::PathBuf::from(std::env::var_os("AURA_TEST_APP").expect("设 AURA_TEST_APP"));
+        let (_, signature) = check_program(&app.join("Contents/MacOS/auraclash")).unwrap();
+        assert!(signature.runtime && sign::valid_cdhash(&signature.cdhash));
+        assert!(app.join("Contents/MacOS/aura-isolation").is_file() && app.join("Contents/MacOS/aura-core").is_file());
     }
 
     /// 复制一个系统程序，用临时签名加上 hardened runtime，让它来连：摘要对得上才认

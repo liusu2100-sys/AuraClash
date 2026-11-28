@@ -10,19 +10,20 @@
 | 共用引擎、客户端协议、界面 | 已完成 |
 | Linux 服务（nftables、TUN、策略路由，随 deb 安装） | 已完成，自动测试通过，等真机验收 |
 | Windows 服务（过滤平台 WFP，由程序请求提权后安装） | 已完成，自动测试通过，等真机验收 |
-| macOS 服务（PF，用管理员密码安装，不需要 Developer ID 证书） | 未开始 |
+| macOS 服务（PF、utun，用管理员密码安装，不需要 Developer ID 证书） | 已完成，自动测试通过，等真机验收 |
 
-没有服务的平台上界面不出现这个功能，也不改任何系统设置。Linux 上只有装了 deb 才有；Windows 上第一次用时点“安装隔离服务”。
+没有服务时界面写明原因（开发版不带服务、服务没运行等），不改任何系统设置。Linux 上只有装了 deb 才有；Windows、macOS 上第一次用时点“安装隔离服务”。
 打开 `isolation-test` 编译选项的隔离测试版会去连测试用的假服务。
 
-它和现有的“Claude 专用线路 / 严格防直连”（[MACOS_GUARD.md](MACOS_GUARD.md)）是两套东西，互不影响，也不能同时开。
+以前 macOS 上另有一套“严格防直连”（Swift 写的系统助手，要 Developer ID 证书才能装），已经删除，全机保护统一由严格隔离负责。
+“Claude 专用线路”还在，它只把 Claude 的域名转给核验过的美国节点，不是全机保护；它和严格隔离不能同时开。
 
 ## 分工
 
 - `guard/`：独立的 Rust 库，不依赖界面。启停事务、节点准入、规则和内核配置的生成、协议都在这里，各平台的服务共用。
 - `guard/src/fake.rs`：内存里的假平台，给每一次系统调用编号，可以指定第几次出错、出错前还是出错后生效、或者服务当场崩溃。
 - `guard/src/bin/fake_service.rs`：用假平台跑起来的服务，给真实应用实测用，不进安装包。
-- `guard/service/`：真正的系统服务 `aura-isolation`，有 Linux 和 Windows。
+- `guard/service/`：真正的系统服务 `aura-isolation`，有 Linux、Windows 和 macOS。
 - `src-tauri/src/isolation.rs`：客户端。选节点、核验地址、走完开关流程、按账号状态暂停和恢复。
 - `core/aura/isolation.go`：`POST /aura/isolation/pin`，经指定节点完成一次访问，返回实际拨号的 IPv4:端口。
 - `src/components/isolation/`、`src/lib/isolation.ts`：界面。
@@ -59,6 +60,12 @@
 单跳、固定到一个公网 IPv4、TCP 系传输（tcp/ws/grpc），VLESS、Trojan、VMess（AEAD）、Shadowsocks（AEAD），1～8 个。
 VLESS、Trojan 必须 TLS 并校验证书。字段按协议列白名单，不认识的字段直接拒绝：悄悄丢掉可能把“要走 ECH”的节点变成普通节点。
 订阅里写域名的，先经这个节点成功访问一次，固定到那次实际拨号的地址，并补上内核原来靠域名推出来的主机名（SNI、WebSocket 的 Host）。
+
+## 出口地区
+
+开启时可以勾选“只用出口在美国的节点”。开启前经普通内核里的每个节点，向 Cloudflare 和 ipapi 查询出口地区，两家都说是美国才继续（和 Claude 专用线路同一套核验，`POST /aura/protection/verify`）。有一个没通过就不开，网络不受影响。
+结果（国家、核验时间）记在客户端的记录里，面板上显示。隔离期间普通内核停着，没法核验新节点，所以勾了这一项时不能直接换节点，要先关闭隔离再重新开启。
+节点的出口是开启那一刻的核验结果，不保证之后一直不变；查询服务会看到节点的出口 IP，界面上写明了。
 
 ## 账号
 
@@ -98,10 +105,28 @@ VLESS、Trojan 必须 TLS 并校验证书。字段按协议列白名单，不认
 
 真机测试步骤见 [ISOLATION_TEST_WINDOWS.md](ISOLATION_TEST_WINDOWS.md)。
 
+## macOS 服务
+
+- **阻断**：PF 的子锚点 `com.apple/000.aura-isolation`。系统自带的 `/etc/pf.conf` 已经有 `anchor "com.apple/*"`，不改主规则和 `/etc/pf.conf`。子锚点按名字顺序执行，我们排第一；每条规则都带 `quick`，命中就结束，后面别的程序的放行盖不过来。只管出站：回环、DHCP、IPv6 邻居发现放行，其余 `block return`（马上回拒绝，不让程序干等）。
+- **开关 PF**：用引用计数，`pfctl -E` 拿自己的引用，关闭时 `pfctl -X` 只放自己的，从不执行全局 `pfctl -d`。引用编号存在恢复记录旁边，按开机时间认，重启后作废重拿。
+- **换规则**：`pfctl -a 锚点 -f -` 在一个事务里整套替换，没有空隙。加载时关掉优化（`-o none`），保证一条对一条。
+- **核对**：先用 `pfctl -nvf -`（只解析不加载）算出“装上以后应该是什么样”，再和 `pfctl -a 锚点 -s rules` 读回的逐条比；还要确认 PF 开着、主规则第一条还是系统锚点、`com.apple` 下没有排在我们前面的子锚点。PF 没有变动通知，每秒完整核对一次。
+- **旧连接**：PF 的连接状态会绕过规则，开启时 `pfctl -F states` 清掉全部状态。会影响别的用 PF 的程序已有的连接，界面的确认里写明了。
+- **隔离内核**：以专用用户 `_auraisolation` 运行（安装时用 `dscl` 建，编号 280～399，不能登录、不在登录界面出现），没有任何特权。utun 由服务以 root 建好、配上 198.18.0.1/30，把描述符交给它；内核用 `auto-detect-interface` 把连节点的连接绑在物理网卡上。PF 只放行这个用户连批准的节点（`user` 条件）。
+- **路由**：两条半边默认路由 `0/1`、`128/1` 指向 utun，比系统默认路由具体，公网都进 utun；系统默认路由不动，内核绑网卡出去不受影响。utun 没了，这两条路由跟着消失。
+- **DNS**：DNS 服务器常在局域网里，走直连网段进不了 utun，所以要改：开启前记下每个网络服务的 DNS（快照存在恢复记录里），全设成 `198.18.0.2`（在 utun 里），由内核接住，经节点上的加密 DNS 回答。关闭、恢复时按快照还原；隔离期间新出现的网络服务只要还是我们的地址就清空。
+- **身份**：不需要 Developer ID。安装时管理员输入密码，服务记下授权的用户编号和 AuraClash 主程序的签名摘要（cdhash），存在 `/Library/Application Support/AuraClash Isolation/allowed.json`（归 root）。连接时由内核给出对方进程的审计令牌，核对签名有效、摘要一致、开了 hardened runtime、没被调试。程序更新后摘要变了，界面会要求重新授权。客户端这边核对套接字归 root、对面进程也是 root。
+- **文件**：服务和内核复制到 `/Library/Application Support/AuraClash Isolation/`（归 root，别人只读），恢复记录在其下的 `state/`（只有 root 能进），运行目录 `/var/run/aura-isolation/`。LaunchDaemon `io.github.auraclash.isolation` 开机启动、意外退出自动拉起，日志 `/var/log/aura-isolation.log`。
+- **开机**：服务起来先按恢复记录重建阻断再接受请求。PF 规则不跨重启保存，launchd 启动服务之前有几秒空隙，没有 Linux 那样的静态规则顶上（不想改 `/etc/pf.conf`）。
+- **不兼容时拒绝开启**：别的 VPN、TUN 接管了默认路由或半边路由（包括 AuraClash 普通模式的 TUN），主防火墙规则第一条不是系统锚点，`com.apple` 下有排在我们前面的子锚点。
+
+真机测试步骤见 [ISOLATION_TEST_MACOS.md](ISOLATION_TEST_MACOS.md)。
+
 ## 测试
 
 ```sh
 cd guard && cargo test --features fake          # 引擎：单元 + 故障
+cd guard/service && cargo test                  # 服务：规则翻译、读回整理；在 macOS 上还有签名核对、系统 pfctl 解析
 guard/service/tests/netns/run.sh <服务> <内核>     # Linux 服务：真实 nftables、TUN、路由，在容器的网络命名空间里
 guard/service/tests/deb/run.sh <安装包>          # 安装包：带 systemd 的 Debian 13 容器
 python guard/service/tests/windows/run.py <服务> <内核>   # Windows 服务：真实过滤平台和系统服务，会短暂断网，只在测试机上跑
@@ -111,6 +136,7 @@ npm test                                        # 界面
 NETBOARD_DIR=<netboard 目录> npm run test:app:isolation   # 真实应用 + 真实内核 + 真实 netboard + 假服务，仅 macOS
 ```
 
+macOS 服务的单元测试只解析规则、不加载，不碰本机网络；真正装规则、建 utun、改 DNS 要按 [ISOLATION_TEST_MACOS.md](ISOLATION_TEST_MACOS.md) 在真机上测。
 除了 Windows 的系统测试和真实应用实测，其余都能用 `npm run check` 在本机一次跑完，见 [LOCAL_BUILD.md](LOCAL_BUILD.md)。
 Windows 的系统测试用 `npm run pack -- windows-test` 打成一个文件夹，拿到测试机上右键以管理员身份运行 `run.cmd`。
 

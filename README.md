@@ -84,9 +84,9 @@ npm run check                       # 本机跑全部检查
 
 独立代理启动按钮、连接计时、异常恢复及隔离验收结果见 [连接交互与验收](docs/CONNECTION_SERVICE.md)。
 
-Claude 专用线路的一键开启与关闭恢复见 [专用线路说明](docs/CLAUDE_ROUTING.md)；macOS 严格防直连助手、签名与实机验收边界见 [系统助手](docs/MACOS_GUARD.md)。macOS 首次开发或打包前还需运行 npm run guard:build；临时签名测试助手不能安装为系统服务。
+Claude 专用线路的一键开启与关闭恢复见 [专用线路说明](docs/CLAUDE_ROUTING.md)。
 
-严格隔离（全机公网只走所选节点）的 Linux 和 Windows 服务在测试，macOS 的还没有，没有服务的平台上不出现这个功能，见 [严格隔离](docs/NETWORK_ISOLATION.md)。
+严格隔离（全机公网只走所选节点，可要求出口在美国）的 Linux、Windows、macOS 服务都已完成，等真机验收，见 [严格隔离](docs/NETWORK_ISOLATION.md)。macOS 不需要 Developer ID 证书，临时签名的安装包就能装服务；首次开发或打包前要运行 `npm run isolation:build`。
 
 ## 目录
 

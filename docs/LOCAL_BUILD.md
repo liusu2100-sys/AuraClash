@@ -84,6 +84,7 @@ npm run core:build; cd src-tauri; cargo test --locked; cd ..
 
 - Windows：没有代码签名证书，安装时 SmartScreen 提示“未知发布者”，点“更多信息 → 仍要运行”。
 - macOS：没有 Developer ID 证书，用临时签名，别人下载后第一次要在“系统设置 → 隐私与安全性”里点“仍要打开”。有证书时设 `APPLE_SIGNING_IDENTITY`。
+  严格隔离服务（`aura-isolation`）随包一起打，临时签名也能装：服务按主程序的签名摘要认人，要求开启 hardened runtime，打包脚本已经打开。开发时 `tauri dev` 之前先运行 `npm run isolation:build`；开发版的程序没有 hardened runtime，装不了服务，界面会说明。
 
 ## 检查
 
