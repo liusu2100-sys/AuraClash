@@ -21,6 +21,15 @@ pub fn exists(name: &str) -> bool {
 }
 
 pub fn run(name: &str, args: &[&str], input: Option<&str>) -> Result<Output, String> {
+    spawn(name, args, input, false)
+}
+
+/// 错误输出也收进来。有的命令（如 pfctl）把结果打印在错误输出里
+pub fn merged(name: &str, args: &[&str], input: Option<&str>) -> Result<Output, String> {
+    spawn(name, args, input, true)
+}
+
+fn spawn(name: &str, args: &[&str], input: Option<&str>, merge: bool) -> Result<Output, String> {
     let program = find(name).ok_or(format!("没有找到 {name}"))?;
     let mut child = Command::new(program)
         .args(args)
@@ -30,7 +39,7 @@ pub fn run(name: &str, args: &[&str], input: Option<&str>) -> Result<Output, Str
         .current_dir("/")
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if merge { Stdio::piped() } else { Stdio::null() })
         .spawn()
         .map_err(|_| format!("{name} 无法执行"))?;
     // 先写完再读会在输出很大时卡住，所以写和读各用一个线程
@@ -44,6 +53,13 @@ pub fn run(name: &str, args: &[&str], input: Option<&str>) -> Result<Output, Str
         let mut out = vec![];
         let _ = pipe.read_to_end(&mut out);
         out
+    });
+    let errors = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut out = vec![];
+            let _ = pipe.read_to_end(&mut out);
+            out
+        })
     });
     let deadline = Instant::now() + TIMEOUT;
     let status = loop {
@@ -60,7 +76,11 @@ pub fn run(name: &str, args: &[&str], input: Option<&str>) -> Result<Output, Str
     if let Some(w) = writer {
         let _ = w.join();
     }
-    Ok(Output { ok: status.success(), stdout: reader.join().unwrap_or_default() })
+    let mut stdout = reader.join().unwrap_or_default();
+    if let Some(e) = errors {
+        stdout.extend(e.join().unwrap_or_default());
+    }
+    Ok(Output { ok: status.success(), stdout })
 }
 
 pub fn check(name: &str, args: &[&str], input: Option<&str>) -> Result<Vec<u8>, String> {

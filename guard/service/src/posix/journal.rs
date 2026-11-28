@@ -1,8 +1,12 @@
 //! 恢复记录：只有系统权限能读写，原子替换并落盘。
 
-use super::{fail, STATE_DIR};
+use super::STATE_DIR;
 use aura_guard::platform::{Journal, Loaded, Outcome};
-use aura_guard::protocol::Code;
+use aura_guard::protocol::{Code, Failure};
+
+fn fail(code: Code, detail: impl Into<String>) -> Failure {
+    Failure::with(code, detail)
+}
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
