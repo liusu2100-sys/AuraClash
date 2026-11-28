@@ -4,7 +4,6 @@ import type { Backend, Unsubscribe } from './backend';
 import { mainGroup, resolveChain } from './proxies';
 import type {
   ProtectionStatus,
-  GuardStatus,
   IsolationStatus,
   AccountStatus,
   ProxyConnection,
@@ -516,17 +515,16 @@ export function createMockBackend(): Backend {
     };
   };
 
-  let guard: GuardStatus = { installed: false, available: false, armed: false, blocked: false, phase: 'not-installed', transaction: null, error: null, canInstall: true };
-  let protection: ProtectionStatus = { enabled: false, phase: 'disabled', node: null, ip: null, verifiedAt: null, expiresAt: null, rulesLoaded: false, proxyConnected: false, strictAvailable: false, strictEnabled: false, systemGuardVerified: false, strictReason: '模拟系统助手尚未安装', error: null };
+  let protection: ProtectionStatus = { enabled: false, phase: 'disabled', node: null, ip: null, verifiedAt: null, expiresAt: null, rulesLoaded: false, proxyConnected: false, error: null };
   let routingPreviousMode = settings.mode;
   let routingOwnedConnection: number | null = null;
-  const protectionView = (): ProtectionStatus => ({ ...protection, strictAvailable: guard.available, systemGuardVerified: guard.armed && !guard.blocked && guard.phase === 'armed', strictReason: guard.available ? '模拟系统助手就绪 · 全机公网范围' : '模拟系统助手尚未安装', proxyConnected: connection.phase === 'connected', phase: protection.strictEnabled && (!guard.armed || guard.blocked) ? 'blocked' : protection.enabled && protection.phase !== 'blocked' && protection.phase !== 'recovery-needed' ? connection.phase === 'connected' ? 'active' : 'configured' : protection.phase });
+  const protectionView = (): ProtectionStatus => ({ ...protection, proxyConnected: connection.phase === 'connected', phase: protection.enabled && protection.phase !== 'blocked' && protection.phase !== 'recovery-needed' ? connection.phase === 'connected' ? 'active' : 'configured' : protection.phase });
   const publishProtection = () => emit('protection-changed', protectionView());
-  // 预览严格隔离的各种状态：地址加 ?mock&isolation=active|failed|blocked|traffic|unconfirmed|unknown
+  // 预览严格隔离的各种状态：地址加 ?mock&isolation=active|failed|blocked|traffic|unconfirmed|unknown|authorize|install|missing|us
   let isolation: IsolationStatus = {
     available: true, reason: null, enabled: false, unknown: false, otherOwner: false, needsAuthorization: false, installable: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', uptimeSeconds: 0,
     nodes: [], lanPorts: [], notAfter: null, suspended: null, suspendReason: null, running: null, last: null, error: null, usageUp: 0, usageDown: 0,
-    coverage: { runtime: true, boot: false, networkChange: true, sleep: false }, maxNodes: 8, defaultLanPorts: [22, 3389, 5900],
+    coverage: { runtime: true, boot: false, networkChange: true, sleep: false }, region: null, maxNodes: 8, defaultLanPorts: [22, 3389, 5900],
   };
   let isolatedAt = 0;
   const isolated = (nodes: string[], lanPorts: number[]): Partial<IsolationStatus> => ({ enabled: true, phase: 'active', guard: 'confirmed', capture: 'ready', proxy: 'ok', nodes, lanPorts, usageUp: 3 << 20, usageDown: 47 << 20, error: null });
@@ -541,6 +539,8 @@ export function createMockBackend(): Backend {
     if (isolationScene === 'install') isolation = { ...isolation, available: false, reason: '隔离服务没有安装', installable: true, enabled: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', nodes: [], lanPorts: [], notAfter: null, usageUp: 0, usageDown: 0 };
     if (isolationScene === 'unconfirmed') isolation = { ...isolation, guard: 'unconfirmed', error: '系统规则对不上，防直连未确认' };
     if (isolationScene === 'unknown') isolation = { ...isolation, available: false, reason: '联系不上隔离服务', unknown: true, guard: 'unconfirmed', capture: 'broken', proxy: 'unknown' };
+    if (isolationScene === 'missing') isolation = { ...isolation, available: false, reason: '隔离服务没有安装', installable: false, enabled: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', nodes: [], lanPorts: [], notAfter: null, usageUp: 0, usageDown: 0 };
+    if (isolationScene === 'us') isolation = { ...isolation, nodes: NODES.filter((n) => n.name.includes('US-') && !n.dialer).slice(0, 2).map((n) => n.name), region: { country: 'US', verifiedAt: Math.floor(Date.now() / 1000) - 3600 } };
   }
   const isolationView = (): IsolationStatus => ({ ...isolation, uptimeSeconds: isolation.phase === 'active' ? Math.floor((Date.now() - isolatedAt) / 1000) : 0 });
   const setIsolation = (patch: Partial<IsolationStatus>) => {
@@ -582,17 +582,7 @@ export function createMockBackend(): Backend {
     connectionStatus: async () => connectionView(),
     protectionStatus: async () => protectionView(),
     protectionCandidates: async () => NODES.filter(n => !n.dialer).map(n => n.name),
-    enableProtection: async (node, strict, resetConnections) => {
-      if (strict || protection.strictEnabled) {
-        if (!guard.available) throw new Error('GUARD_UNAVAILABLE');
-        if (!protection.enabled || !resetConnections && !protection.strictEnabled) throw new Error('STRICT_CONSENT_REQUIRED');
-        if (settings.connectionMode !== 'tun' || connection.phase !== 'connected') throw new Error('TUN_REQUIRED: 严格模式需要虚拟网卡已连接');
-        await sleep(300);
-        protection = { ...protection, strictEnabled: true };
-        guard = { ...guard, armed: true, blocked: false, phase: 'armed', transaction: 'mock-guard-transaction' };
-        emit('guard-changed', guard); publishProtection();
-        return protectionView();
-      }
+    enableProtection: async (node) => {
       await sleep(350);
       if (!NODES.some(n => n.name === node && !n.dialer && n.name.includes('US-'))) throw new Error('COUNTRY_MISMATCH: 未获得一致的美国出口证据');
       if (!protection.enabled) routingPreviousMode = settings.mode;
@@ -612,23 +602,29 @@ export function createMockBackend(): Backend {
       const reason = n.dialer ? '不支持链式、指定网卡、跳端口和插件节点' : ['Hysteria2', 'TUIC', 'WireGuard', 'Socks5', 'Http'].includes(n.type) ? '只支持 VLESS、Trojan、VMess、Shadowsocks 节点' : null;
       return { name: n.name, ok: !reason, reason };
     }),
-    isolationEnable: async (nodes, lanPorts, consent) => {
+    isolationEnable: async (nodes, lanPorts, consent, requireUs) => {
       if (!consent) throw new Error('需要先确认影响范围');
       if (protection.enabled) throw new Error('请先关闭 Claude 专用线路，再开启严格隔离');
-      const view = await isolationSteps('enable', [`核验节点（${nodes.length}/${nodes.length}）`, '装上阻断规则', '停止普通代理', '启动隔离内核', '检测出网'], isolated(nodes, lanPorts));
+      const outside = requireUs ? nodes.filter((n) => !n.includes('US-')) : [];
+      if (outside.length) throw new Error(`有节点没有通过美国出口核验，请去掉后再开启：${outside.map((n) => `「${n}」未获得一致的美国出口证据`).join('；')}`);
+      const steps = [`核验节点（${nodes.length}/${nodes.length}）`, ...(requireUs ? ['核验出口地区'] : []), '装上阻断规则', '停止普通代理', '启动隔离内核', '检测出网'];
+      const region = requireUs ? { country: 'US', verifiedAt: Math.floor(Date.now() / 1000) } : null;
+      const view = await isolationSteps('enable', steps, { ...isolated(nodes, lanPorts), region });
       isolatedAt = Date.now();
       if (connection.phase === 'connected') await backend.disconnectProxy();
       return view;
     },
-    isolationDisable: () => isolationSteps('disable', ['停止隔离代理，还原路由和 DNS', '确认普通设置', '移除阻断规则'], { enabled: false, unknown: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', nodes: [], lanPorts: [], suspended: null, suspendReason: null, notAfter: null, error: null }),
+    isolationDisable: () => isolationSteps('disable', ['停止隔离代理，还原路由和 DNS', '确认普通设置', '移除阻断规则'], { enabled: false, unknown: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', nodes: [], lanPorts: [], suspended: null, suspendReason: null, notAfter: null, error: null, region: null }),
     isolationAuthorize: () => isolationSteps('authorize', ['等待管理员授权'], { needsAuthorization: false, installable: false, available: true, reason: null }),
     isolationRetry: () => isolationSteps('retry', ['启动隔离内核', '检测出网'], isolated(isolation.nodes, isolation.lanPorts)),
-    isolationSetNodes: (nodes) => isolationSteps('nodes', ['检查节点', '切换节点'], { nodes }),
+    isolationSetNodes: async (nodes) => {
+      if (isolation.region) throw new Error('开启时要求了美国出口，隔离期间没法核验新节点。请先关闭隔离，选好节点后重新开启');
+      return isolationSteps('nodes', ['检查节点', '切换节点'], { nodes });
+    },
     isolationSetLan: (ports) => isolationSteps('lan', ['更新局域网放行'], { lanPorts: ports }),
     isolationRecover: () => backend.isolationDisable(),
     disableProtection: async () => {
       if (!protection.enabled) return protectionView();
-      if (protection.strictEnabled) await backend.disableStrictProtection();
       await sleep(200);
       if (routingOwnedConnection === connection.revision && connection.phase === 'connected') await backend.disconnectProxy();
       routingOwnedConnection = null;
@@ -636,29 +632,6 @@ export function createMockBackend(): Backend {
       protection = { ...protection, enabled: false, phase: 'disabled', node: null, ip: null, verifiedAt: null, expiresAt: null, rulesLoaded: false, error: null };
       emit('settings-changed', settings); publishProtection();
       return protectionView();
-    },
-    disableStrictProtection: async () => {
-      if (!guard.available) throw new Error('GUARD_RECOVERY_REQUIRED');
-      await sleep(200);
-      protection = { ...protection, strictEnabled: false };
-      guard = { ...guard, armed: false, blocked: false, phase: 'idle', transaction: null };
-      emit('guard-changed', guard); publishProtection();
-      return protectionView();
-    },
-    guardServiceStatus: async () => guard,
-    installGuardService: async () => {
-      await sleep(200); guard = { ...guard, installed: true, available: true, phase: 'idle' };
-      emit('guard-changed', guard); publishProtection(); return guard;
-    },
-    recoverGuardService: async () => {
-      guard = { ...guard, armed: false, blocked: false, phase: 'idle', transaction: null };
-      await backend.disableProtection();
-      emit('guard-changed', guard); publishProtection(); return guard;
-    },
-    uninstallGuardService: async () => {
-      if (guard.armed || protection.strictEnabled) throw new Error('RELEASE_BEFORE_UNINSTALL');
-      guard = { ...guard, installed: false, available: false, phase: 'not-installed' };
-      emit('guard-changed', guard); publishProtection(); return guard;
     },
     connectProxy: async () => {
       if (isolation.enabled) throw new Error('严格隔离已开启，普通代理不可用。要用普通代理，请先到「安全工具」关闭隔离');

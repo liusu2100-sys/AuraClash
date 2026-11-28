@@ -1,5 +1,8 @@
 {
   "bundle": {
-    "externalBin": ["binaries/aura-core", "binaries/aura-guard"]
+    "externalBin": ["binaries/aura-core", "binaries/aura-isolation"],
+    "macOS": {
+      "hardenedRuntime": true
+    }
   }
 }

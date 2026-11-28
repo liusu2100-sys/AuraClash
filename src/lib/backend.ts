@@ -3,7 +3,6 @@
 import type {
   AppUpdate,
   ProtectionStatus,
-  GuardStatus,
   IsolationCandidate,
   IsolationStatus,
   AccountConfig,
@@ -51,16 +50,12 @@ export interface Backend {
   connectionStatus(): Promise<ProxyConnection>;
   protectionStatus(): Promise<ProtectionStatus>;
   protectionCandidates(): Promise<string[]>;
-  enableProtection(node: string, strict: boolean, resetConnections?: boolean): Promise<ProtectionStatus>;
-  disableStrictProtection(): Promise<ProtectionStatus>;
-  guardServiceStatus(): Promise<GuardStatus>;
-  installGuardService(): Promise<GuardStatus>;
-  recoverGuardService(): Promise<GuardStatus>;
-  uninstallGuardService(): Promise<GuardStatus>;
+  enableProtection(node: string): Promise<ProtectionStatus>;
   disableProtection(): Promise<ProtectionStatus>;
   isolationStatus(): Promise<IsolationStatus>;
   isolationCandidates(): Promise<IsolationCandidate[]>;
-  isolationEnable(nodes: string[], lanPorts: number[], consent: boolean): Promise<IsolationStatus>;
+  /** requireUs：开启前经每个节点核验出口在美国 */
+  isolationEnable(nodes: string[], lanPorts: number[], consent: boolean, requireUs?: boolean): Promise<IsolationStatus>;
   isolationDisable(): Promise<IsolationStatus>;
   /** 请管理员授权当前用户，会弹出系统的授权窗口 */
   isolationAuthorize(): Promise<IsolationStatus>;
@@ -141,7 +136,7 @@ export interface Backend {
   reportPanel(id: string): Promise<Profile>;
   dismissPanelNotice(id: string, noticeId: string): Promise<void>;
   onEvent<T>(
-    name: 'isolation-changed' | 'guard-changed' | 'protection-changed' | 'connection-changed' | 'account-changed' | 'settings-changed' | 'core-status' | 'core-config-changed' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice' | 'app-update-progress',
+    name: 'isolation-changed' | 'protection-changed' | 'connection-changed' | 'account-changed' | 'settings-changed' | 'core-status' | 'core-config-changed' | 'profiles-changed' | 'core-error' | 'proxies-changed' | 'copy-text' | 'deep-link-import' | 'hotkey-test-latency' | 'sysproxy-restored' | 'admin-restart' | 'core-notice' | 'app-update-progress',
     cb: (payload: T) => void,
   ): Unsubscribe;
 

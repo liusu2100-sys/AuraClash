@@ -234,7 +234,7 @@ await t('普通内核和普通连接都不能用，界面说明原因', async ()
   eq((await inv('connect_proxy')).phase, 'error');
   ok((await inv('connection_status')).error.includes('严格隔离已开启'));
   await rejects(inv('restart_core'), /严格隔离已开启/);
-  await rejects(inv('enable_protection', { node: '香港 01', strict: false }), /严格隔离已开启/);
+  await rejects(inv('enable_protection', { node: '香港 01' }), /严格隔离已开启/);
   await inv('patch_settings', { patch: { ipv6: false, logLevel: 'warning' } });
   await inv('patch_settings', { patch: { auraPort: 27896 } });
   await inv('patch_settings', { patch: { auraPort: 27898 } });

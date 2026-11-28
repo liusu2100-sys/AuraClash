@@ -320,3 +320,24 @@ fn socket_transport_checks_owner_and_frame() {
     assert!(matches!(Socket::new(path.clone(), current_uid() + 1, true).exchange(b"x\n", short), Err(TransportError::Failed(e)) if e.contains("身份")));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn region_check_names_every_failed_node() {
+    let names = vec!["美国 1".to_string(), "日本 2".to_string(), "美国 3".to_string()];
+    assert_eq!(region_failure(&names, &[Ok(()), Ok(()), Ok(())]), None);
+    let failed = region_failure(&names, &[Ok(()), Err("NO_VERIFIED_US_NODE: 未获得一致的美国出口证据".into()), Err("VERIFY_UNAVAILABLE: 无法访问新版内核核验接口".into())]).unwrap();
+    assert!(failed.contains("「日本 2」未获得一致的美国出口证据") && failed.contains("「美国 3」无法访问新版内核核验接口"), "{failed}");
+    assert!(!failed.contains("美国 1") && !failed.contains("NO_VERIFIED"), "{failed}");
+}
+
+#[tokio::test]
+async fn region_is_kept_with_the_record_and_old_records_still_load() {
+    let old: Record = serde_json::from_str(r#"{"armed":true,"nodes":["A"],"managed":false}"#).unwrap();
+    assert_eq!(old.region, None, "以前的记录没有这一项");
+    let t = setup();
+    t.arm().await;
+    t.iso.inner.lock().unwrap().record.region = Some(Region { country: "US".into(), verified_at: 100 });
+    t.iso.save_record().unwrap();
+    let again = t.reload();
+    assert_eq!(again.inner.lock().unwrap().record.region.as_ref().map(|r| r.country.as_str()), Some("US"));
+}

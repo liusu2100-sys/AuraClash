@@ -12,7 +12,7 @@
     "typecheck": "tsc -b --noEmit",
     "tauri": "tauri",
     "core:build": "node scripts/build-core.mjs",
-    "guard:build": "node scripts/build-guard.mjs",
+    "isolation:build": "node scripts/build-isolation.mjs",
     "pack": "node scripts/pack.mjs",
     "check": "node scripts/check.mjs",
     "test:app": "node scripts/app-e2e/run.mjs",

@@ -202,7 +202,6 @@ fn primary_group(proxies: &Value, mode: &str) -> Result<String, String> {
 }
 pub fn owned_tun_interfaces(state: &AppState) -> Vec<String> { state.connection.inner.lock().unwrap().interfaces.clone() }
 fn session_group(state: &AppState, proxies: &Value) -> Result<String, String> {
-    if crate::protection::strict_enabled(state) { return Ok("__AURA_CLAUDE_NODE".into()); }
     primary_group(proxies, &state.settings().mode)
 }
 

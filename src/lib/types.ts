@@ -2,11 +2,6 @@
 
 export type ProxyMode = 'rule' | 'global' | 'direct';
 
-export interface GuardStatus {
-  installed: boolean; available: boolean; armed: boolean; blocked: boolean;
-  phase: string; transaction: string | null; error: string | null; canInstall: boolean;
-}
-
 export interface ProtectionStatus {
   enabled: boolean;
   phase: 'disabled' | 'configured' | 'active' | 'blocked' | 'recovery-needed';
@@ -16,10 +11,6 @@ export interface ProtectionStatus {
   expiresAt: number | null;
   rulesLoaded: boolean;
   proxyConnected: boolean;
-  strictAvailable: boolean;
-  strictEnabled: boolean;
-  systemGuardVerified: boolean;
-  strictReason: string;
   error: string | null;
 }
 
@@ -52,6 +43,8 @@ export interface IsolationStatus {
   usageDown: number;
   /** 这些能力在这台电脑的系统上验收过没有 */
   coverage: { runtime: boolean; boot: boolean; networkChange: boolean; sleep: boolean };
+  /** 开启前核验过的出口地区（只在开着时有） */
+  region: { country: string; verifiedAt: number } | null;
   maxNodes: number;
   defaultLanPorts: number[];
 }

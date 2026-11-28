@@ -48,6 +48,16 @@ struct Record {
     /// 节点来自账号订阅，跟着账号的到期和流量走
     managed: bool,
     restore: Option<Restore>,
+    /// 开启前核验过出口地区。隔离期间普通内核停着，没法再核验
+    region: Option<Region>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Region {
+    /// 国家代码，现在只支持 US
+    pub country: String,
+    pub verified_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
@@ -248,6 +258,8 @@ pub struct View {
     pub usage_up: u64,
     pub usage_down: u64,
     pub coverage: Coverage,
+    /// 开启前核验过的出口地区
+    pub region: Option<Region>,
     pub max_nodes: usize,
     pub default_lan_ports: Vec<u16>,
 }
@@ -355,6 +367,7 @@ impl IsolationRuntime {
             usage_up: s.usage.up,
             usage_down: s.usage.down,
             coverage: s.coverage,
+            region: if active { i.record.region.clone() } else { None },
             max_nodes: node::MAX_NODES,
             default_lan_ports: DEFAULT_LAN_PORTS.to_vec(),
         }
@@ -709,7 +722,7 @@ async fn resolve_pin(raw: &Value) -> Result<SocketAddrV4, String> {
 
 // —— 开启 ——
 
-async fn enable(app: &AppHandle, names: &[String], lan_ports: Vec<u16>, consent: bool) -> Result<(), Fault> {
+async fn enable(app: &AppHandle, names: &[String], lan_ports: Vec<u16>, consent: bool, require_us: bool) -> Result<(), Fault> {
     let state = app.state::<AppState>();
     let iso = &state.isolation;
     if !consent {
@@ -750,7 +763,7 @@ async fn enable(app: &AppHandle, names: &[String], lan_ports: Vec<u16>, consent:
     let picked = names.iter().map(|n| pick(&nodes, n)).collect::<Result<Vec<_>, _>>()?;
 
     let restore = Restore { core_running: core::is_alive(&state), user_stopped: core::user_stopped(&state) };
-    let result = prepare_and_arm(app, &names, picked, lan_ports, not_after, &profile, managed, restore).await;
+    let result = prepare_and_arm(app, &names, picked, lan_ports, not_after, &profile, managed, restore, require_us).await;
     if let Err(e) = result {
         // 没开成：刚才为了核验启动的内核停掉，一切照旧
         if !iso.active() && !restore.core_running {
@@ -764,7 +777,7 @@ async fn enable(app: &AppHandle, names: &[String], lan_ports: Vec<u16>, consent:
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn prepare_and_arm(app: &AppHandle, names: &[String], picked: Vec<Value>, lan_ports: Vec<u16>, not_after: Option<i64>, profile: &str, managed: bool, restore: Restore) -> Result<(), Fault> {
+async fn prepare_and_arm(app: &AppHandle, names: &[String], picked: Vec<Value>, lan_ports: Vec<u16>, not_after: Option<i64>, profile: &str, managed: bool, restore: Restore, require_us: bool) -> Result<(), Fault> {
     let state = app.state::<AppState>();
     let iso = &state.isolation;
     if !core::is_alive(&state) {
@@ -802,6 +815,7 @@ async fn prepare_and_arm(app: &AppHandle, names: &[String], picked: Vec<Value>, 
     if !failed.is_empty() {
         return Err(format!("有节点不能用于隔离，请去掉后再开启：{}", failed.join("；")).into());
     }
+    let region = if require_us { Some(verify_regions(app, names).await?) } else { None };
     iso.step("保存流量统计");
     emit(app);
     keep_usage(app, profile).await;
@@ -812,7 +826,7 @@ async fn prepare_and_arm(app: &AppHandle, names: &[String], picked: Vec<Value>, 
     let plan = receipt.plan.ok_or(Fault::NoAnswer("应答不完整".into()))?;
     {
         let mut i = iso.inner.lock().unwrap();
-        i.record = Record { armed: false, nodes: names.to_vec(), profile: Some(profile.into()), managed, restore: Some(restore) };
+        i.record = Record { armed: false, nodes: names.to_vec(), profile: Some(profile.into()), managed, restore: Some(restore), region };
     }
     // 记不下来就不开：之后认不出节点，也恢复不了原来的状态
     iso.save_record()?;
@@ -825,6 +839,32 @@ async fn prepare_and_arm(app: &AppHandle, names: &[String], picked: Vec<Value>, 
         let _ = iso.save_record();
     }
     armed.map(|_| ())
+}
+
+/// 经每个节点查询出口地区，都是美国才开。和 Claude 专用线路用同一套核验：两家来源一致才算
+async fn verify_regions(app: &AppHandle, names: &[String]) -> Result<Region, Fault> {
+    let state = app.state::<AppState>();
+    let iso = &state.isolation;
+    iso.step("核验出口地区");
+    emit(app);
+    let mut checks = tokio::task::JoinSet::new();
+    for (i, name) in names.iter().enumerate() {
+        let (s, name) = (state.settings(), name.clone());
+        checks.spawn(async move { (i, crate::protection::verify_with(&s, &name).await.map(|_| ())) });
+    }
+    let mut results: Vec<Result<(), String>> = vec![Err("核验中断".into()); names.len()];
+    while let Some(done) = checks.join_next().await {
+        if let Ok((i, result)) = done {
+            results[i] = result;
+        }
+    }
+    region_failure(names, &results).map_or(Ok(Region { country: "US".into(), verified_at: crate::profiles::now() }), |e| Err(e.into()))
+}
+
+/// 没通过核验的节点和原因。原因去掉前面的错误代码
+fn region_failure(names: &[String], results: &[Result<(), String>]) -> Option<String> {
+    let failed: Vec<String> = names.iter().zip(results).filter_map(|(name, r)| r.as_ref().err().map(|e| format!("「{name}」{}", e.split_once(": ").map_or(e.as_str(), |(_, m)| m)))).collect();
+    (!failed.is_empty()).then(|| format!("有节点没有通过美国出口核验，请去掉后再开启：{}", failed.join("；")))
 }
 
 /// 阻断已经确认：停掉普通接管和普通内核，再启动隔离内核。
@@ -1046,8 +1086,8 @@ pub fn isolation_candidates(state: State<'_, AppState>) -> Result<Vec<Candidate>
 }
 
 #[tauri::command]
-pub async fn isolation_enable(app: AppHandle, nodes: Vec<String>, lan_ports: Vec<u16>, consent: bool) -> Result<View, String> {
-    run(&app, "enable", enable(&app, &nodes, lan_ports, consent)).await
+pub async fn isolation_enable(app: AppHandle, nodes: Vec<String>, lan_ports: Vec<u16>, consent: bool, require_us: Option<bool>) -> Result<View, String> {
+    run(&app, "enable", enable(&app, &nodes, lan_ports, consent, require_us.unwrap_or(false))).await
 }
 
 #[tauri::command]
@@ -1071,6 +1111,9 @@ pub async fn isolation_set_nodes(app: AppHandle, nodes: Vec<String>) -> Result<V
         let state = app.state::<AppState>();
         let iso = &state.isolation;
         let names = check_selection(&nodes)?;
+        if iso.inner.lock().unwrap().record.region.is_some() {
+            return Err("开启时要求了美国出口，隔离期间没法核验新节点。请先关闭隔离，选好节点后重新开启".into());
+        }
         iso.step("检查节点");
         iso.refresh().await?;
         let all = raw_nodes(&state)?;

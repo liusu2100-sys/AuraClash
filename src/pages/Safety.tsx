@@ -1,17 +1,14 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Check, Loader2, LockKeyhole, RefreshCw, RotateCcw, Shield, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, Check, Loader2, RefreshCw, RotateCcw, Shield, ShieldAlert } from 'lucide-react';
 import { useApp } from '../store/app';
 import { useProtection, protectionPhases as phases } from '../lib/protection';
-import { useGuard } from '../lib/guard';
 import { Badge, Button, Switch } from '../components/ui';
 import { IsolationPanel } from '../components/isolation/panel';
 
 export function Safety() {
   const backend = useApp(s => s.backend);
   const configRevision = useApp(s => s.configRevision);
-  const { status, busy, error, refresh, toggle, disableStrict } = useProtection();
-  const service = useGuard();
-  const [strictConsent, setStrictConsent] = useState(false);
+  const { status, busy, error, refresh, toggle } = useProtection();
   const [nodes, setNodes] = useState<string[]>([]);
   const [node, setNode] = useState('');
   const [candidateError, setCandidateError] = useState('');
@@ -45,6 +42,7 @@ export function Safety() {
         <div className="min-w-0">
           <h2 id="claude-routing-title" className="text-sm font-semibold">Claude 专用线路</h2>
           <p role="status" className="mt-1 text-xs text-muted">{changing || (status ? phases[status.phase] : '正在读取状态')}</p>
+          <p className="mt-1 text-xs leading-5 text-subtle">只让 Claude 的网站走核验过的美国节点，其他流量不受影响。要让整台电脑只经节点上网，用下面的严格隔离。</p>
         </div>
         {busy && <Loader2 className="ml-auto size-4 shrink-0 spin text-accent" aria-label={changing ?? undefined} />}
         <Switch label="Claude 专用线路" checked={enabled} onChange={change} disabled={!status || !!busy || (!enabled && (!node || !consent))} />
@@ -73,28 +71,6 @@ export function Safety() {
       </dl>
       {status?.verifiedAt && <p className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted"><span>核验于 {new Date(status.verifiedAt * 1000).toLocaleString('zh-CN', { hour12: false })}</span><span>有效至 {new Date((status.expiresAt ?? 0) * 1000).toLocaleTimeString('zh-CN', { hour12: false })}</span></p>}
       {detail && <p className="mt-4 flex items-start gap-2 break-words text-xs leading-5 text-warn"><ShieldAlert className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0">{detail}</span></p>}
-    </section>
-    <section aria-labelledby="strict-protection-title" className="min-w-0 border-b border-line py-5">
-      <div className="flex items-center justify-between gap-4">
-      <div className="min-w-0"><h2 id="strict-protection-title" className="flex flex-wrap items-center gap-2 text-sm font-semibold"><LockKeyhole className="size-4 text-muted" />严格防直连<Badge tone={status?.systemGuardVerified ? 'good' : 'warn'}>{status?.systemGuardVerified ? '系统阻断已核验' : status?.strictEnabled ? '系统状态待确认' : service.status?.available ? '服务就绪' : '服务未就绪'}</Badge></h2>
-        <p className="mt-2 text-xs leading-5 text-muted">{status?.strictReason ?? '正在读取系统助手状态'}</p>
-      </div>
-      <Switch label="严格防直连" checked={!!status?.strictEnabled} disabled={!!busy || service.busy || !status || (!status.strictEnabled && (!enabled || !service.status?.available || !strictConsent))}
-        onChange={value => value ? void toggle(node, true, true, strictConsent) : void disableStrict()} />
-      </div>
-      {!status?.strictEnabled && <label className="mt-4 flex items-start gap-2 text-xs leading-5 text-muted">
-        <input type="checkbox" aria-label="确认全机公网保护" checked={strictConsent} onChange={e => setStrictConsent(e.target.checked)} disabled={!!busy || service.busy} className="mt-1 shrink-0 accent-[var(--accent)]" />
-        <span>我确认：全机公网将仅经所选节点，启用会重置现有防火墙连接状态；退出程序后仍保持阻断。</span>
-      </label>}
-      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="系统助手管理">
-        {!service.status?.installed && <Button size="sm" icon={<Shield className="size-3.5" />} loading={service.busy} disabled={!service.status?.canInstall || !!busy}
-          onClick={() => void service.perform('install').then(refresh)}>安装系统助手</Button>}
-        {(service.status?.installed || status?.strictEnabled) && <Button size="sm" variant="danger" icon={<RotateCcw className="size-3.5" />} loading={service.busy} disabled={!!busy}
-          onClick={() => void service.perform('recover').then(refresh)}>紧急恢复网络</Button>}
-        {service.status?.installed && <Button size="sm" variant="ghost" loading={service.busy} disabled={!!busy || status?.strictEnabled || service.status.armed}
-          onClick={() => void service.perform('uninstall').then(refresh)}>卸载助手</Button>}
-      </div>
-      {service.error && <p role="alert" className="mt-3 break-words text-xs leading-5 text-bad">{service.error}</p>}
     </section>
     <IsolationPanel />
     {error && <div role="alert" className="mt-4 flex items-start gap-2 rounded-md border border-bad/30 bg-bad-soft p-3 text-xs leading-5 text-bad"><AlertTriangle className="mt-0.5 size-4 shrink-0" /><span className="min-w-0 break-words">{error}</span></div>}

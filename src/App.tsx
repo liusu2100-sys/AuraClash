@@ -8,7 +8,6 @@ import { Toaster } from './components/common';
 import { Dashboard } from './pages/Dashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Login } from './pages/Login';
-import { EmergencyGuardRestore } from './components/EmergencyGuardRestore';
 
 const pages: Record<PageId, React.ComponentType> = {
   dashboard: Dashboard,
@@ -56,7 +55,6 @@ export function App() {
     return (
       <TooltipPrimitive.Provider>
         <Login />
-        <EmergencyGuardRestore />
         <Toaster />
       </TooltipPrimitive.Provider>
     );

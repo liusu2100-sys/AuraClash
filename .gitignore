@@ -5,7 +5,6 @@ guard/target
 guard/service/target
 src-tauri/gen/schemas
 src-tauri/binaries/aura-core-*
-src-tauri/binaries/aura-guard-*
 src-tauri/binaries/aura-isolation-*
 .env
 .env.*

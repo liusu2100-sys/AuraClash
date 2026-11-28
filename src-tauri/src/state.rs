@@ -68,7 +68,6 @@ pub struct CoreStatus {
 }
 
 pub struct AppState {
-    pub guard: crate::guard::GuardRuntime,
     pub protection: crate::protection::ProtectionRuntime,
     pub isolation: crate::isolation::IsolationRuntime,
     pub connection: crate::connection::ConnectionRuntime,
@@ -120,7 +119,6 @@ impl AppState {
             let _ = settings::save_json(&dirs.settings_file(), &s);
         }
         AppState {
-            guard: crate::guard::GuardRuntime::default(),
             protection,
             isolation: crate::isolation::IsolationRuntime::load(&dirs.root),
             connection: crate::connection::ConnectionRuntime::default(),

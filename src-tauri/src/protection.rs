@@ -1,11 +1,11 @@
-//! Opt-in routing with a separately owned macOS system guard for strict mode.
+//! Claude 专用线路：只把 Claude 的域名经核验过出口地区的节点转发，不是全机保护。
+//! 全机公网保护见严格隔离（isolation.rs），它也可以要求节点出口在美国。
 use crate::{config::{BuildOutput, RuleSource}, core, profiles, state::AppState};
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::{Path, PathBuf}, sync::{Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, State};
-pub mod strict;
 
 pub const GROUP: &str = "__AURA_CLAUDE_US";
 const NODE: &str = "__AURA_CLAUDE_NODE";
@@ -42,18 +42,11 @@ pub struct Record {
     #[serde(default)]
     previous_user_stopped: bool,
     error: Option<String>,
-    #[serde(default)]
-    strict: bool,
-    #[serde(default)]
-    strict_consent: bool,
-    #[serde(default)]
-    guard_transaction: Option<String>,
 }
 impl Default for Record {
     fn default() -> Self {
         Self { schema_version: 1, enabled: false, phase: "disabled".into(), profile_id: None,
-            network: String::new(), approval: None, previous_mode: None, owned_connection: None, owned_core_pid: None, previous_user_stopped: false, error: None,
-            strict: false, strict_consent: false, guard_transaction: None }
+            network: String::new(), approval: None, previous_mode: None, owned_connection: None, owned_core_pid: None, previous_user_stopped: false, error: None }
     }
 }
 pub struct ProtectionRuntime {
@@ -136,24 +129,9 @@ fn approved_node(cfg: &Mapping, record: &Record, profile: &Option<String>, netwo
     if found.next().is_some() || !eligible(node) || fingerprint(node) != approval.fingerprint { return None; }
     Some(node.clone())
 }
-pub fn strict_enabled(state: &AppState) -> bool { state.protection.record().strict }
 pub fn display_node(state: &AppState, name: &str) -> String {
     if name == NODE { return state.protection.record().approval.map(|a| a.name).unwrap_or_else(|| name.into()); }
     name.into()
-}
-fn pin_node(mut node: Mapping, approval: &Approval) -> Result<Mapping, String> {
-    let endpoint = approval.endpoint.as_ref().ok_or("ENDPOINT_REQUIRED")?.parse::<std::net::SocketAddr>().map_err(|_| "ENDPOINT_INVALID")?;
-    if !public_address(&endpoint.ip().to_string()) { return Err("ENDPOINT_INVALID".into()); }
-    let server = node.get("server").and_then(Value::as_str).unwrap_or("").to_owned();
-    let kind = node.get("type").and_then(Value::as_str).unwrap_or("");
-    if server.parse::<std::net::IpAddr>().is_err() {
-        let key = if ["vmess", "vless"].contains(&kind) { "servername" } else { "sni" };
-        if node.get(key).and_then(Value::as_str).unwrap_or("").is_empty() { node.insert(key.into(), server.into()); }
-    }
-    if node.contains_key("ports") || node.contains_key("plugin") { return Err("NODE_NOT_PINNABLE: 严格模式暂不支持跳端口或插件节点".into()); }
-    node.insert("server".into(), endpoint.ip().to_string().into());
-    node.insert("port".into(), endpoint.port().into());
-    Ok(node)
 }
 pub fn overlay(out: &mut BuildOutput, record: &Record, profile: &Option<String>, network: &str, now: i64) -> Result<bool, String> {
     if !record.enabled { return Ok(false); }
@@ -165,37 +143,12 @@ pub fn overlay(out: &mut BuildOutput, record: &Record, profile: &Option<String>,
     }
     let approved = approved_node(&out.config, record, profile, network, now);
     let allowed = approved.is_some();
-    let probe_node = if record.strict {
-        record.approval.as_ref().and_then(|a| out.config.get("proxies")?.as_sequence()?.iter().find(|n|
-            n.get("name").and_then(Value::as_str) == Some(&a.name) && fingerprint(n) == a.fingerprint && eligible(n)).cloned())
-    } else { approved };
-    if record.strict { out.config.insert("proxies".into(), Value::Sequence(vec![])); }
-    if let Some(Value::Mapping(mut node)) = probe_node {
-        if record.strict { node = pin_node(node, record.approval.as_ref().ok_or("APPROVAL_MISSING")?)?; }
+    if let Some(Value::Mapping(mut node)) = approved {
         node.insert("name".into(), NODE.into());
         let nodes = out.config.entry(Value::from("proxies")).or_insert_with(|| Value::Sequence(vec![]));
         nodes.as_sequence_mut().ok_or("POLICY_CONFLICT: 节点列表格式无效")?.push(Value::Mapping(node));
     }
     let group: Value = serde_yaml::from_str(&format!("name: {GROUP}\ntype: select\nproxies: [{member}]\nempty-fallback: REJECT\nhidden: true\n", member = if allowed { NODE } else { "REJECT" })).map_err(|_| "POLICY_INVALID")?;
-    if record.strict {
-        out.config.remove("proxy-providers");
-        out.config.remove("rule-providers");
-        out.config.insert("proxy-groups".into(), Value::Sequence(vec![]));
-        out.config.insert("rules".into(), Value::Sequence(vec![format!("MATCH,{GROUP}").into()]));
-        out.rule_sources = vec![RuleSource { origin: "protection".into(), label: "全机公网保护".into(), line: None, user_index: None }];
-        let dns: Value = serde_yaml::from_str(&format!("enable: true\nenhanced-mode: fake-ip\nfake-ip-range: 198.18.0.1/16\ndefault-nameserver: [1.1.1.1]\nnameserver: ['https://1.1.1.1/dns-query#{GROUP}']\nproxy-server-nameserver: ['https://1.1.1.1/dns-query#{GROUP}']\nrespect-rules: true\nipv6: false\n")).map_err(|_| "DNS_POLICY_INVALID")?;
-        out.config.insert("dns".into(), dns);
-        out.config.insert("allow-lan".into(), false.into());
-        out.config.insert("bind-address".into(), "127.0.0.1".into());
-        if let Some(Value::Mapping(tun)) = out.config.get_mut("tun") {
-            for key in ["route-exclude-address", "route-exclude-address-set", "include-interface", "exclude-interface", "route-address"] { tun.remove(key); }
-            tun.insert("auto-route".into(), true.into());
-            tun.insert("strict-route".into(), true.into());
-            tun.insert("dns-mode".into(), "native".into());
-            tun.insert("auto-detect-interface".into(), true.into());
-            tun.insert("dns-hijack".into(), Value::Sequence(vec!["any:53".into(), "tcp://any:53".into()]));
-        }
-    }
     let groups = out.config.entry(Value::from("proxy-groups")).or_insert_with(|| Value::Sequence(vec![]));
     groups.as_sequence_mut().ok_or("POLICY_CONFLICT: 策略组格式无效")?.push(group);
     let rules = out.config.entry(Value::from("rules")).or_insert_with(|| Value::Sequence(vec![]));
@@ -223,14 +176,9 @@ pub struct ProtectionStatus {
     expires_at: Option<i64>,
     rules_loaded: bool,
     proxy_connected: bool,
-    strict_available: bool,
-    strict_enabled: bool,
-    system_guard_verified: bool,
-    strict_reason: String,
     error: Option<String>,
 }
 pub fn status(state: &AppState) -> ProtectionStatus {
-    let guard = crate::guard::cached(state);
     let r = state.protection.record();
     let mut loaded = false;
     let mut valid = false;
@@ -241,15 +189,12 @@ pub fn status(state: &AppState) -> ProtectionStatus {
         }
     }
     let phase = if !r.enabled { "disabled" } else if r.phase == "restoring" { "recovery-needed" }
-        else if !valid || (r.strict && (!guard.armed || guard.blocked || guard.phase != "armed")) { "blocked" }
+        else if !valid { "blocked" }
         else if !loaded || !state.connection.connected() { "configured" } else { "active" };
     ProtectionStatus { enabled: r.enabled, phase: phase.into(), node: r.approval.as_ref().map(|a| a.name.clone()),
         ip: r.approval.as_ref().map(|a| a.ip.clone()), verified_at: r.approval.as_ref().map(|a| a.verified_at),
         expires_at: r.approval.as_ref().map(|a| a.expires_at), rules_loaded: loaded,
-        proxy_connected: state.connection.connected(), strict_available: guard.available,
-        strict_enabled: r.strict || guard.armed, system_guard_verified: guard.armed && !guard.blocked && guard.phase == "armed",
-        strict_reason: if guard.available { "系统助手就绪；严格模式影响全机公网，退出程序仍保持阻断".into() }
-            else if cfg!(target_os = "macos") { "需要安装带 Developer ID 签名的系统助手".into() } else { "当前平台尚未提供系统防直连".into() },
+        proxy_connected: state.connection.connected(),
         error: r.error.or_else(|| (r.enabled && !valid).then(|| "REVERIFY_REQUIRED: 核验证据失效，内核规则保持拒绝".into())) }
 }
 fn base_build(state: &AppState) -> Result<BuildOutput, String> { core::build_unprotected(state, None) }
@@ -274,7 +219,7 @@ fn public_address(value: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn protection_status(state: State<'_, AppState>) -> Result<ProtectionStatus, String> { crate::guard::inspect(&state).await; Ok(status(&state)) }
+pub async fn protection_status(state: State<'_, AppState>) -> Result<ProtectionStatus, String> { Ok(status(&state)) }
 
 #[tauri::command]
 pub fn protection_candidates(state: State<'_, AppState>) -> Result<Vec<String>, String> {
@@ -285,10 +230,14 @@ pub fn protection_candidates(state: State<'_, AppState>) -> Result<Vec<String>, 
     Ok(names)
 }
 #[derive(Deserialize)]
-struct Proof { ip: String, country: String, sources: Vec<String>, chain: Vec<String>, #[serde(default)] endpoint: Option<String> }
+pub(crate) struct Proof { pub ip: String, pub country: String, sources: Vec<String>, chain: Vec<String>, #[serde(default)] endpoint: Option<String> }
 
 async fn verify(state: &AppState, name: &str) -> Result<Proof, String> {
-    let s = state.settings();
+    verify_with(&state.settings(), name).await
+}
+
+/// 经普通内核里的这个节点，向两家来源查询出口地区，都说是美国才算。严格隔离开启前也用它
+pub(crate) async fn verify_with(s: &crate::settings::Settings, name: &str) -> Result<Proof, String> {
     let response = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(22)).build().map_err(|_| "VERIFY_UNAVAILABLE")?
         .post(format!("http://127.0.0.1:{}/aura/protection/verify", s.aura_port)).bearer_auth(&s.secret)
         .json(&serde_json::json!({ "proxy": name })).send().await.map_err(|_| "VERIFY_UNAVAILABLE: 无法访问新版内核核验接口")?;
@@ -332,8 +281,7 @@ fn publish(app: &AppHandle) {
     let _ = app.emit("core-status", state.status.lock().unwrap().clone());
 }
 #[tauri::command]
-pub async fn enable_protection(app: AppHandle, node: String, strict: bool, reset_connections: Option<bool>) -> Result<ProtectionStatus, String> {
-    if strict || strict_enabled(&app.state::<AppState>()) { return self::strict::enable(app, node, reset_connections.unwrap_or(false)).await; }
+pub async fn enable_protection(app: AppHandle, node: String) -> Result<ProtectionStatus, String> {
     let state = app.state::<AppState>();
     crate::isolation::assert_normal_allowed(&state)?;
     let _operation = state.protection.gate.lock().await;
@@ -423,22 +371,18 @@ pub async fn confirm_runtime(state: &AppState) -> Result<(), String> {
         .send().await.map_err(|_| "READBACK_FAILED")?.error_for_status().map_err(|_| "READBACK_FAILED")?.json().await.map_err(|_| "READBACK_FAILED")?;
     let rules: serde_json::Value = client.get(format!("{}/rules", core::controller_url(state))).bearer_auth(&s.secret)
         .send().await.map_err(|_| "READBACK_FAILED")?.error_for_status().map_err(|_| "READBACK_FAILED")?.json().await.map_err(|_| "READBACK_FAILED")?;
-    if !runtime_matches(&config, &proxies, &rules, expected, strict_enabled(state)) {
+    if !runtime_matches(&config, &proxies, &rules, expected) {
         return Err("READBACK_FAILED: 内核未确认专用线路策略".into());
     }
     state.protection.runtime_verified.store(true, Ordering::SeqCst);
     Ok(())
 }
-fn runtime_matches(config: &serde_json::Value, proxies: &serde_json::Value, rules: &serde_json::Value, expected: &str, strict: bool) -> bool {
+fn runtime_matches(config: &serde_json::Value, proxies: &serde_json::Value, rules: &serde_json::Value, expected: &str) -> bool {
     let rules_match = rules["rules"].as_array().is_some_and(|rules| {
         DOMAINS.iter().enumerate().all(|(i, domain)| rules.get(i).is_some_and(|r|
             r["type"] == "DomainSuffix" && r["payload"] == *domain && r["proxy"] == GROUP))
-            && (!strict || (rules.len() == DOMAINS.len() + 1 && rules.last().is_some_and(|r|
-                r["type"] == "Match" && r["proxy"] == GROUP)))
     });
     config["mode"] == "rule" && proxies["proxies"][GROUP]["all"] == serde_json::json!([expected]) && rules_match
-        && (!strict || (config["tun"]["dns-mode"] == "native" && config["tun"]["auto-route"] == true
-            && config["tun"]["strict-route"] == true && config["allow-lan"] == false))
 }
 async fn close_protected_connections(state: &AppState) -> Result<(), String> {
     let s = state.settings();
@@ -464,10 +408,9 @@ pub async fn disable_protection(app: AppHandle) -> Result<ProtectionStatus, Stri
     let _operation = state.protection.gate.lock().await;
     disable_inner(app.clone()).await
 }
-// Caller holds the protection gate, including across privileged emergency recovery.
-pub(crate) async fn disable_inner(app: AppHandle) -> Result<ProtectionStatus, String> {
+// 调用方持有 protection.gate
+async fn disable_inner(app: AppHandle) -> Result<ProtectionStatus, String> {
     let state = app.state::<AppState>();
-    if strict_enabled(&state) { strict::disable_inner(&app).await?; }
     let before = state.protection.record();
     if !before.enabled { return Ok(status(&state)); }
     if before.previous_mode.is_none() { return Err("SNAPSHOT_UNAVAILABLE: 恢复记录损坏，不能假装已恢复原网络".into()); }
@@ -522,7 +465,6 @@ async fn restore_inner(state: &AppState, before: Record) -> Result<(), String> {
     Ok(())
 }
 pub fn spawn_monitor(app: AppHandle) {
-    strict::spawn_heartbeat(app.clone());
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -580,71 +522,17 @@ mod tests {
         assert_eq!(before, serde_yaml::to_string(&out.config).unwrap());
     }
     #[test]
-    fn strict_readback_requires_catch_all_native_dns_and_no_lan_listener() {
-        let config = serde_json::json!({"mode":"rule", "allow-lan":false, "tun":{"dns-mode":"native", "auto-route":true, "strict-route":true}});
+    fn readback_requires_the_protected_rules_first_and_the_expected_member() {
+        let config = serde_json::json!({"mode":"rule"});
         let proxies = serde_json::json!({"proxies":{GROUP:{"all":[NODE]}}});
         let mut entries = DOMAINS.iter().map(|d| serde_json::json!({"type":"DomainSuffix", "payload":d, "proxy":GROUP})).collect::<Vec<_>>();
-        entries.push(serde_json::json!({"type":"Match", "proxy":GROUP}));
+        entries.push(serde_json::json!({"type":"Match", "proxy":"DIRECT"}));
         let rules = serde_json::json!({"rules":entries});
-        assert!(runtime_matches(&config, &proxies, &rules, NODE, true));
-        for key in ["dns-mode", "auto-route", "strict-route"] {
-            let mut bad = config.clone(); bad["tun"].as_object_mut().unwrap().remove(key);
-            assert!(!runtime_matches(&bad, &proxies, &rules, NODE, true));
-        }
-        let mut bad = config.clone(); bad["allow-lan"] = true.into();
-        assert!(!runtime_matches(&bad, &proxies, &rules, NODE, true));
-        let mut bad = rules.clone(); bad["rules"][4]["proxy"] = "DIRECT".into();
-        assert!(!runtime_matches(&config, &proxies, &bad, NODE, true));
-        assert!(runtime_matches(&config, &proxies, &bad, NODE, false));
-        bad["rules"].as_array_mut().unwrap().pop();
-        assert!(!runtime_matches(&config, &proxies, &bad, NODE, true));
-    }
-    #[test]
-    fn strict_overlay_pins_the_endpoint_and_routes_everything_through_the_verified_group() {
-        let (mut out, mut r) = fixture(); r.strict = true;
-        assert!(apply(&mut out, &r).unwrap());
-        assert_eq!(out.config["proxies"][0]["server"], "8.8.8.8");
-        assert_eq!(out.config["proxies"][0]["port"], 443);
-        assert_eq!(out.config["rules"][4], format!("MATCH,{GROUP}"));
-        assert_eq!(out.config["rules"].as_sequence().unwrap().len(), 5);
-        assert_eq!(out.config["tun"]["dns-mode"], "native");
-        assert_eq!(out.config["dns"]["nameserver"][0], format!("https://1.1.1.1/dns-query#{GROUP}"));
-        assert_eq!(out.config["dns"]["proxy-server-nameserver"][0], format!("https://1.1.1.1/dns-query#{GROUP}"));
-        assert_eq!(out.config["allow-lan"], false);
-        assert_eq!(out.config["proxy-groups"].as_sequence().unwrap().len(), 1);
-    }
-    #[test]
-    #[ignore = "requires AURA_TEST_CORE; parser only, does not start TUN or change host networking"]
-    fn strict_generated_config_passes_the_real_mihomo_parser() {
-        let binary = std::env::var_os("AURA_TEST_CORE").expect("set AURA_TEST_CORE to the test core binary");
-        let (mut out, mut r) = fixture(); r.strict = true;
-        assert!(apply(&mut out, &r).unwrap());
-        out.config.get_mut("tun").unwrap().as_mapping_mut().unwrap().insert("enable".into(), false.into());
-        let root = home();
-        let path = root.join("config.yaml");
-        fs::write(&path, serde_yaml::to_string(&out.config).unwrap()).unwrap();
-        let checked = std::process::Command::new(binary).arg("-d").arg(&root).arg("-f").arg(&path).arg("-t").output().unwrap();
-        fs::remove_dir_all(root).unwrap();
-        assert!(checked.status.success(), "{}{}", String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));
-    }
-    #[test]
-    fn strict_expiry_keeps_only_a_pinned_probe_alias_and_business_rejects() {
-        let (mut out, mut r) = fixture(); r.strict = true;
-        r.approval.as_mut().unwrap().expires_at = 0;
-        assert!(!apply(&mut out, &r).unwrap());
-        assert_eq!(out.config["proxies"][0]["name"], NODE);
-        assert_eq!(out.config["proxy-groups"][0]["proxies"][0], "REJECT");
-    }
-    #[test]
-    fn endpoint_pinning_preserves_explicit_tls_names_and_supplies_implicit_names() {
-        let mut node: Mapping = serde_yaml::from_str("name: A\ntype: vless\nserver: original.invalid\nport: 443\ntls: true\n").unwrap();
-        let (_, r) = fixture();
-        let a = r.approval.as_ref().unwrap();
-        assert_eq!(pin_node(node.clone(), a).unwrap()["servername"], "original.invalid");
-        node.insert("servername".into(), "explicit.invalid".into());
-        assert_eq!(pin_node(node.clone(), a).unwrap()["servername"], "explicit.invalid");
-        node.insert("ports".into(), "1000-2000".into());
-        assert!(pin_node(node, a).is_err());
+        assert!(runtime_matches(&config, &proxies, &rules, NODE));
+        assert!(!runtime_matches(&config, &proxies, &rules, "REJECT"), "成员不对");
+        assert!(!runtime_matches(&serde_json::json!({"mode":"global"}), &proxies, &rules, NODE));
+        let mut bad = rules.clone(); bad["rules"][0]["proxy"] = "DIRECT".into();
+        assert!(!runtime_matches(&config, &proxies, &bad, NODE));
     }
     #[test]
     fn protected_rules_precede_user_direct_without_mutating_original_node() {

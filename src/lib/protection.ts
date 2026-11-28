@@ -22,11 +22,11 @@ export function useProtection() {
     const timer = setInterval(() => { if (live) void refresh(); }, 5000);
     return () => { live = false; clearInterval(timer); stop?.(); };
   }, [backend, refresh]);
-  const toggle = async (node: string, enabled: boolean, strict = status?.strictEnabled ?? false, resetConnections = false) => {
+  const toggle = async (node: string, enabled: boolean) => {
     if (!backend || busy) return;
     setBusy(enabled ? 'enabling' : 'restoring'); setError('');
     try {
-      setStatus(enabled ? strict ? await backend.enableProtection(node, true, resetConnections) : await backend.enableProtection(node, false) : await backend.disableProtection());
+      setStatus(enabled ? await backend.enableProtection(node) : await backend.disableProtection());
     } catch (e) {
       setError(String(e));
       try { setStatus(await backend.protectionStatus()); } catch { /* Keep the last confirmed state. */ }
@@ -37,12 +37,5 @@ export function useProtection() {
       void useApp.getState().refreshRules();
     }
   };
-  const disableStrict = async () => {
-    if (!backend || busy) return;
-    setBusy('restoring'); setError('');
-    try { setStatus(await backend.disableStrictProtection()); }
-    catch (e) { setError(String(e)); try { setStatus(await backend.protectionStatus()); } catch { /* Preserve confirmed state. */ } }
-    finally { setBusy(null); void useApp.getState().refreshRules(); void useApp.getState().refreshProxies(); }
-  };
-  return { status, busy, error, refresh, toggle, disableStrict };
+  return { status, busy, error, refresh, toggle };
 }

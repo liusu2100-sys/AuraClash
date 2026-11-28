@@ -13,7 +13,7 @@ const initial = useApp.getState();
 const off: IsolationStatus = {
   available: true, reason: null, enabled: false, unknown: false, otherOwner: false, needsAuthorization: false, installable: false, phase: 'idle', guard: 'off', capture: 'off', proxy: 'unknown', uptimeSeconds: 0,
   nodes: [], lanPorts: [], notAfter: null, suspended: null, suspendReason: null, running: null, last: null, error: null, usageUp: 0, usageDown: 0,
-  coverage: { runtime: true, boot: true, networkChange: true, sleep: true }, maxNodes: 2, defaultLanPorts: [22, 5900],
+  coverage: { runtime: true, boot: true, networkChange: true, sleep: true }, region: null, maxNodes: 2, defaultLanPorts: [22, 5900],
 };
 const on: IsolationStatus = { ...off, enabled: true, phase: 'active', guard: 'confirmed', capture: 'ready', proxy: 'ok', uptimeSeconds: 65, nodes: ['HK-01'], lanPorts: [22], usageUp: 1024, usageDown: 2048 };
 const list: IsolationCandidate[] = [
@@ -82,10 +82,17 @@ describe('严格隔离的说法', () => {
 });
 
 describe('严格隔离面板', () => {
-  it('没有服务、平台不支持时不出现', async () => {
-    const { container } = await show({ ...off, available: false, reason: '这个版本还没有提供隔离服务' });
-    expect(container.textContent).toBe('');
+  it('用不了的时候不消失，说明原因和怎么办', async () => {
+    await show({ ...off, available: false, reason: '这个版本还没有提供隔离服务' });
+    expect(screen.getByText('暂不可用')).toBeTruthy();
+    expect(text()).toBe('这个版本还没有提供隔离服务');
+    expect(screen.queryByRole('button')).toBeNull();
     expect(backend.isolationCandidates).not.toHaveBeenCalled();
+    cleanup();
+    // 开发版：服务没装，程序里也没带安装文件
+    await show({ ...off, available: false, reason: '隔离服务没有安装' });
+    expect(screen.getByText(/开发版不带隔离服务/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '安装隔离服务' })).toBeNull();
   });
 
   it('没有授权时先要管理员授权，授权后才能选节点', async () => {
@@ -123,8 +130,23 @@ describe('严格隔离面板', () => {
     expect(button.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('局域网远程端口'), { target: { value: '3389' } });
     fireEvent.click(button);
-    await waitFor(() => expect(backend.isolationEnable).toHaveBeenCalledExactlyOnceWith(['HK-01', 'JP-01'], [3389], true));
+    await waitFor(() => expect(backend.isolationEnable).toHaveBeenCalledExactlyOnceWith(['HK-01', 'JP-01'], [3389], true, false));
     await waitFor(() => expect(text()).toBe('已隔离，代理正常'));
+  });
+
+  it('可以要求出口在美国：开启时带上，开着时显示核验结果，不能直接换节点', async () => {
+    const after: IsolationStatus = { ...on, nodes: ['US-01'], region: { country: 'US', verifiedAt: 1700000000 } };
+    let enabled = false;
+    await show(off, { isolationEnable: vi.fn(async () => { enabled = true; return after; }), isolationStatus: vi.fn(async () => (enabled ? after : off)) });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'US-01' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '只用出口在美国的节点' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '确认严格隔离的影响' }));
+    fireEvent.click(screen.getByRole('button', { name: '开启严格隔离' }));
+    await waitFor(() => expect(backend.isolationEnable).toHaveBeenCalledExactlyOnceWith(['US-01'], [22, 5900], true, true));
+    await screen.findByText('出口地区');
+    expect(screen.getByText('美国')).toBeTruthy();
+    expect(screen.getByText(/要换节点请先关闭隔离/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '更换' })).toBeNull();
   });
 
   it('开启失败显示原因，不伪装成已开启', async () => {

@@ -32,7 +32,7 @@ const GROUPS = {
   go: [['内核：格式、静态检查、测试', sh('test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...', 'core')], ['内核：三个系统都能编译', sh('for os in darwin linux windows; do GOOS=$os GOARCH=amd64 CGO_ENABLED=0 go build -tags with_gvisor -o /dev/null .; done', 'core')]],
   web: [['界面：类型检查和测试', sh('npm run -s typecheck && npm test --silent')], ['界面：构建', sh('npm run -s build')]],
   mac: [
-    ['客户端（macOS）：测试', sh('npm run -s core:build && cd src-tauri && cargo test --locked')],
+    ['客户端（macOS）：测试', sh('npm run -s core:build && npm run -s isolation:build && cd src-tauri && cargo test --locked')],
     ['客户端（macOS）：静态检查', sh(`${CLIPPY} -- -D warnings && ${CLIPPY} --features isolation-test -- -D warnings`, 'src-tauri')],
   ],
   guard: [

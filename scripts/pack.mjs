@@ -134,9 +134,10 @@ function macos() {
       continue;
     }
     core(triple);
-    run('node', ['scripts/build-guard.mjs'], { env: { ...process.env, TAURI_TARGET_TRIPLE: triple } });
-    // 没有证书时用临时签名，签名要完整：只有链接器签名的包，下载后会被系统当成损坏
-    const config = { ...COMMON, bundle: { ...COMMON.bundle, macOS: { signingIdentity: process.env.APPLE_SIGNING_IDENTITY ?? '-' } } };
+    run('node', ['scripts/build-isolation.mjs'], { env: { ...process.env, TAURI_TARGET_TRIPLE: triple } });
+    // 没有证书时用临时签名，签名要完整：只有链接器签名的包，下载后会被系统当成损坏。
+    // 严格隔离服务按签名摘要认程序，还要求 hardened runtime，临时签名也一样开
+    const config = { ...COMMON, bundle: { ...COMMON.bundle, macOS: { signingIdentity: process.env.APPLE_SIGNING_IDENTITY ?? '-', hardenedRuntime: true } } };
     // CI=true：不打开访达排版窗口
     tauri(['build', '--target', triple, '--bundles', 'app,dmg', '--config', JSON.stringify(config)], { env: { ...process.env, CI: 'true' } });
     const bundle = join(ROOT, 'src-tauri/target', triple, 'release/bundle');

@@ -10,7 +10,6 @@ pub mod aurasub;
 pub mod commands;
 pub mod connection;
 pub mod protection;
-pub mod guard;
 pub mod isolation;
 pub mod endpoints;
 pub mod lease;
@@ -191,14 +190,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             connection::connection_status,
             protection::protection_status,
-            guard::guard_service_status,
-            guard::install_guard_service,
-            guard::recover_guard_service,
-            guard::uninstall_guard_service,
             protection::protection_candidates,
             protection::enable_protection,
             protection::disable_protection,
-            protection::strict::disable_strict_protection,
             isolation::isolation_status,
             isolation::isolation_candidates,
             isolation::isolation_enable,

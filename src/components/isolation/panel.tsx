@@ -117,6 +117,16 @@ function Steps({ status }: { status: IsolationStatus }) {
   );
 }
 
+const REGION = '只用出口在美国的节点：开启前经每个节点向 Cloudflare 与 ipapi 查询出口地区，两家都说是美国才开启。查询服务会看到节点的出口 IP。';
+
+/** 用不了的原因之后，告诉用户怎么办 */
+function nextStep(status: IsolationStatus): string {
+  if (status.reason === '隔离服务没有安装') return '开发版不带隔离服务。请使用正式打包的安装包：macOS、Windows 第一次使用时由程序安装服务，Linux 要用 deb 安装包。';
+  if (status.reason === '联系不上隔离服务') return '服务可能没有运行。macOS、Windows 可以重新安装 AuraClash 后再试，Linux 可以运行 systemctl status aura-isolation 查看。';
+  if (status.reason === '这个系统不支持严格隔离') return '系统缺少需要的组件，或者没有隔离内核用的专用用户。重新安装隔离服务通常能解决。';
+  return '';
+}
+
 const CONSENT = '我确认：开启后，这台电脑的公网流量只能经所选节点。代理不可用、流量用完或到期时公网保持阻断，退出程序、重启电脑也一样，直到在这里关闭。';
 
 export function IsolationPanel() {
@@ -127,6 +137,7 @@ export function IsolationPanel() {
   const [selected, setSelected] = useState<string[]>([]);
   const [ports, setPorts] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
+  const [requireUs, setRequireUs] = useState(false);
   const [dialog, setDialog] = useState<'nodes' | 'lan' | 'disable' | 'recover' | null>(null);
   const visible = !!status && (status.available || status.enabled || status.installable || status.needsAuthorization);
   // 还不能选节点
@@ -144,8 +155,21 @@ export function IsolationPanel() {
     return () => { live = false; };
   }, [backend, configRevision, visible, setup]);
 
-  // 服务没装、平台不支持：不出现，免得看着像有这个功能
-  if (!status || !visible) return null;
+  if (!status) return null;
+  // 用不了的时候也要说清原因，不能让功能悄悄消失
+  if (!visible) {
+    return (
+      <section aria-labelledby="isolation-title" data-testid="isolation-panel" className="min-w-0 border-b border-line py-5">
+        <h2 id="isolation-title" className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+          <Lock className="size-4 text-muted" />
+          严格隔离
+          <Badge tone="neutral">暂不可用</Badge>
+        </h2>
+        <p role="status" data-testid="isolation-summary" className="mt-1 text-xs text-muted">{status.reason ?? '隔离服务暂不可用'}</p>
+        {nextStep(status) && <p className="mt-2 text-xs leading-5 text-subtle">{nextStep(status)}</p>}
+      </section>
+    );
+  }
 
   const line = summary(status);
   const portText = ports ?? (status.enabled ? status.lanPorts : status.defaultLanPorts).join(', ');
@@ -158,7 +182,7 @@ export function IsolationPanel() {
   const close = () => setDialog(null);
   const enable = async () => {
     if (!portList) return;
-    if (await perform((b) => b.isolationEnable(selected, portList, consent))) {
+    if (await perform((b) => b.isolationEnable(selected, portList, consent, requireUs))) {
       setConsent(false);
       setPorts(null);
     }
@@ -200,9 +224,18 @@ export function IsolationPanel() {
               <dd className="mt-1.5 flex flex-wrap items-center gap-1.5">
                 {status.nodes.map((n) => <Badge key={n} tone={missing.includes(n) ? 'warn' : 'neutral'}><NodeName name={n} />{missing.includes(n) && '（订阅里已没有）'}</Badge>)}
                 {!status.nodes.length && <span className="text-subtle">未知</span>}
-                {canManage && (status.phase === 'active' || status.phase === 'blocked') && <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setSelected(status.nodes.filter((n) => candidates.some((c) => c.name === n && c.ok))); setDialog('nodes'); }}>更换</Button>}
+                {canManage && !status.region && (status.phase === 'active' || status.phase === 'blocked') && <Button size="xs" variant="ghost" disabled={busy} onClick={() => { setSelected(status.nodes.filter((n) => candidates.some((c) => c.name === n && c.ok))); setDialog('nodes'); }}>更换</Button>}
               </dd>
             </div>
+            {status.region && (
+              <div className="sm:col-span-2">
+                <dt className="text-muted">出口地区</dt>
+                <dd className="mt-1">
+                  {status.region.country === 'US' ? '美国' : status.region.country}
+                  <span className="ml-1.5 text-subtle">开启前核验于 {new Date(status.region.verifiedAt * 1000).toLocaleString('zh-CN', { hour12: false })}。隔离中没法核验新节点，要换节点请先关闭隔离。</span>
+                </dd>
+              </div>
+            )}
             <div>
               <dt className="text-muted">局域网远程端口</dt>
               <dd className="num mt-1 flex items-center gap-1.5">
@@ -237,6 +270,10 @@ export function IsolationPanel() {
           <p className="text-xs leading-5 text-muted">全机公网只走所选节点，由系统服务强制执行：代理断了就断网，不会悄悄直连。平时不需要开；开着的时候普通代理不可用。</p>
           <NodePicker candidates={candidates} selected={selected} onChange={setSelected} max={status.maxNodes} disabled={busy} />
           <PortField value={portText} onChange={setPorts} disabled={busy} />
+          <label className="flex items-start gap-2 text-xs leading-5 text-muted">
+            <input type="checkbox" aria-label="只用出口在美国的节点" checked={requireUs} disabled={busy} onChange={(e) => setRequireUs(e.target.checked)} className="mt-1 shrink-0 accent-[var(--accent)]" />
+            <span>{REGION}</span>
+          </label>
           <label className="flex items-start gap-2 text-xs leading-5 text-muted">
             <input type="checkbox" aria-label="确认严格隔离的影响" checked={consent} disabled={busy} onChange={(e) => setConsent(e.target.checked)} className="mt-1 shrink-0 accent-[var(--accent)]" />
             <span>{CONSENT}</span>

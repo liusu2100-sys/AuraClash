@@ -1,6 +1,6 @@
 //! 和系统服务之间的传输。一次请求一条连接，一行一个 JSON。
 //!
-//! Linux 的服务随 deb 安装，Windows 的由程序请求提权后安装。macOS 的还没有，那里总是“没有服务”，界面不出现隔离功能。
+//! Linux 的服务随 deb 安装；Windows、macOS 的由程序请求管理员授权后安装。
 //! 打开 isolation-test 编译选项的隔离测试版会去连测试用的假服务。
 
 use std::sync::Arc;
@@ -47,17 +47,21 @@ pub fn platform(root: &std::path::Path) -> Option<Arc<dyn Transport>> {
     {
         Some(Arc::new(linux::Service::default()))
     }
+    #[cfg(target_os = "macos")]
+    {
+        Some(Arc::new(macos::Service::default()))
+    }
     #[cfg(windows)]
     {
         Some(Arc::new(windows::Service))
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         None
     }
 }
 
-#[cfg(all(unix, any(test, target_os = "linux", feature = "isolation-test")))]
+#[cfg(all(unix, any(test, target_os = "linux", target_os = "macos", feature = "isolation-test")))]
 pub mod unix {
     use super::{check_frame, Transport, TransportError};
     use aura_guard::protocol::MAX_FRAME;
@@ -73,6 +77,37 @@ pub mod unix {
             fn getuid() -> u32;
         }
         unsafe { getuid() }
+    }
+
+    /// 套接字对面进程的用户编号
+    fn peer_uid(stream: &UnixStream) -> Option<u32> {
+        use std::os::fd::AsRawFd;
+        #[cfg(target_os = "linux")]
+        {
+            #[repr(C)]
+            struct Ucred {
+                pid: i32,
+                uid: u32,
+                gid: u32,
+            }
+            extern "C" {
+                fn getsockopt(fd: i32, level: i32, name: i32, value: *mut std::ffi::c_void, len: *mut u32) -> i32;
+            }
+            const SOL_SOCKET: i32 = 1;
+            const SO_PEERCRED: i32 = 17;
+            let mut cred = Ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+            let mut len = std::mem::size_of::<Ucred>() as u32;
+            let r = unsafe { getsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, (&mut cred as *mut Ucred).cast(), &mut len) };
+            (r == 0).then_some(cred.uid)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            extern "C" {
+                fn getpeereid(fd: i32, uid: *mut u32, gid: *mut u32) -> i32;
+            }
+            let (mut uid, mut gid) = (u32::MAX, u32::MAX);
+            (unsafe { getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
+        }
     }
 
     /// 本地套接字。套接字文件必须归指定用户（正式服务是 root），防止别的程序冒充
@@ -96,6 +131,10 @@ pub mod unix {
             }
             let failed = |what: &str| TransportError::Failed(what.into());
             let stream = UnixStream::connect(&self.path).map_err(|_| failed("连不上服务"))?;
+            // 正式服务：对面的进程也必须是 root。套接字文件归属可以靠目录权限保证，进程身份更直接
+            if self.owner == 0 && peer_uid(&stream) != Some(0) {
+                return Err(failed("服务的身份不对"));
+            }
             stream.set_read_timeout(Some(timeout)).and_then(|()| stream.set_write_timeout(Some(timeout))).map_err(|_| failed("连不上服务"))?;
             (&stream).write_all(frame).map_err(|_| failed("请求没发出去"))?;
             let mut line = Vec::new();
@@ -114,7 +153,7 @@ pub mod unix {
     }
 }
 
-#[cfg(any(test, target_os = "linux", windows, feature = "isolation-test"))]
+#[cfg(any(test, target_os = "linux", target_os = "macos", windows, feature = "isolation-test"))]
 fn check_frame(line: Vec<u8>) -> Result<Vec<u8>, TransportError> {
     if line.len() > aura_guard::protocol::MAX_FRAME || line.last() != Some(&b'\n') {
         return Err(TransportError::Failed("应答不完整".into()));
@@ -123,7 +162,7 @@ fn check_frame(line: Vec<u8>) -> Result<Vec<u8>, TransportError> {
 }
 
 /// 服务不需要提权就能恢复的情况（测试）
-#[cfg(any(test, all(unix, any(target_os = "linux", feature = "isolation-test"))))]
+#[cfg(any(test, all(unix, any(target_os = "linux", target_os = "macos", feature = "isolation-test"))))]
 pub fn recover_by_frame(transport: &dyn Transport) -> Result<(), TransportError> {
     use aura_guard::protocol::{Action, Request, Response, PROTOCOL};
     let request = Request { version: PROTOCOL, operation_id: uuid::Uuid::new_v4().simple().to_string(), action: Action::Recover {} };
@@ -186,6 +225,108 @@ mod linux {
 
         fn setup(&self) -> Result<(), String> {
             elevated("authorize")
+        }
+    }
+}
+
+/// macOS：本地套接字。安装、恢复由程序旁边的 aura-isolation 经管理员授权后做，系统弹出密码框
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::unix::Socket;
+    use super::{Transport, TransportError};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    const SOCKET: &str = "/var/run/aura-isolation/control.sock";
+    /// 安装好的服务程序，归 root
+    const INSTALLED: &str = "/Library/Application Support/AuraClash Isolation/aura-isolation";
+
+    pub struct Service(Socket);
+
+    impl Default for Service {
+        fn default() -> Self {
+            Service(Socket::new(SOCKET.into(), 0, false))
+        }
+    }
+
+    /// 程序旁边带的安装文件（应用包的 Contents/MacOS 里）
+    fn bundled() -> Option<PathBuf> {
+        let path = std::env::current_exe().ok()?.with_file_name("aura-isolation");
+        path.is_file().then_some(path)
+    }
+
+    fn uid() -> u32 {
+        extern "C" {
+            fn getuid() -> u32;
+        }
+        unsafe { getuid() }
+    }
+
+    /// 参数逐个加引号交给 shell，不拼接用户可控的文本
+    const SCRIPT: &str = "on run argv\nset command to \"\"\nrepeat with a in argv\nset command to command & quoted form of (a as text) & \" \"\nend repeat\ndo shell script command with administrator privileges with prompt \"AuraClash 需要管理员授权来安装、授权或恢复严格隔离服务\"\nend run";
+
+    fn elevated(program: &Path, args: &[&str]) -> Result<(), String> {
+        let output = Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(SCRIPT)
+            .arg(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|_| "无法请求管理员授权")?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(failure(&String::from_utf8_lossy(&output.stderr)))
+    }
+
+    /// osascript 的报错，格式如“0:180: execution error: 安装失败：原因 (1)”。服务程序的报错不含地址和凭据，原样带上方便排查
+    pub fn failure(stderr: &str) -> String {
+        // -128：用户点了取消
+        if stderr.contains("(-128)") {
+            return "已取消授权".into();
+        }
+        let reason = stderr
+            .lines()
+            .rev()
+            .find_map(|l| l.split_once("execution error:").map(|(_, r)| r.trim()))
+            .map(|r| r.rsplit_once(" (").map_or(r, |(m, _)| m).trim().to_string())
+            .filter(|r| !r.is_empty());
+        reason.map(|r| format!("操作没有成功：{r}")).unwrap_or_else(|| "操作没有成功".into())
+    }
+
+    impl Transport for Service {
+        fn exchange(&self, frame: &[u8], timeout: std::time::Duration) -> Result<Vec<u8>, TransportError> {
+            self.0.exchange(frame, timeout)
+        }
+
+        fn recover(&self) -> Result<(), TransportError> {
+            if std::fs::symlink_metadata(INSTALLED).is_err() {
+                return Err(TransportError::Missing);
+            }
+            elevated(Path::new(INSTALLED), &["recover"]).map_err(TransportError::Failed)
+        }
+
+        fn setup(&self) -> Result<(), String> {
+            let helper = bundled().ok_or("没有找到隔离服务的安装文件，请使用正式打包的 AuraClash")?;
+            let client = std::env::current_exe().map_err(|_| "找不到程序自己")?;
+            elevated(&helper, &["install", "--client", &client.to_string_lossy(), "--user", &uid().to_string()])
+        }
+
+        fn installable(&self) -> bool {
+            bundled().is_some()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn explains_why_authorization_failed() {
+            assert_eq!(super::failure("0:180: execution error: User canceled. (-128)\n"), "已取消授权");
+            assert_eq!(super::failure("0:180: execution error: 安装失败：AuraClash 程序没有有效的签名 (1)\n"), "操作没有成功：安装失败：AuraClash 程序没有有效的签名");
+            assert_eq!(super::failure(""), "操作没有成功");
         }
     }
 }
