@@ -8,9 +8,13 @@ mod auth;
 mod core;
 mod dns;
 mod firewall;
+mod journal;
 mod net;
 mod platform;
 mod route;
+// 有的函数 macOS 用不到（和 Linux 版的同名模块一样）
+#[allow(dead_code)]
+mod run;
 mod serve;
 mod setup;
 mod sign;
@@ -18,12 +22,12 @@ mod tun;
 
 use aura_guard::protocol::{Code, Failure};
 
-pub(crate) use crate::posix::{journal, run};
-
 /// 隔离内核的专用用户，安装时建
 pub const USER: &str = "_auraisolation";
 /// 程序和授权名单，归 root、别人只读
 pub const PROGRAM_DIR: &str = "/Library/Application Support/AuraClash Isolation";
+/// 恢复记录，只有 root 能进
+pub const STATE_DIR: &str = "/Library/Application Support/AuraClash Isolation/state";
 pub const RUN_DIR: &str = "/var/run/aura-isolation";
 pub const SOCKET: &str = "/var/run/aura-isolation/control.sock";
 pub const LABEL: &str = "io.github.auraclash.isolation";

@@ -79,35 +79,15 @@ pub mod unix {
         unsafe { getuid() }
     }
 
-    /// 套接字对面进程的用户编号
+    /// 套接字对面进程的用户编号。只在 macOS 上用
+    #[cfg(target_os = "macos")]
     fn peer_uid(stream: &UnixStream) -> Option<u32> {
         use std::os::fd::AsRawFd;
-        #[cfg(target_os = "linux")]
-        {
-            #[repr(C)]
-            struct Ucred {
-                pid: i32,
-                uid: u32,
-                gid: u32,
-            }
-            extern "C" {
-                fn getsockopt(fd: i32, level: i32, name: i32, value: *mut std::ffi::c_void, len: *mut u32) -> i32;
-            }
-            const SOL_SOCKET: i32 = 1;
-            const SO_PEERCRED: i32 = 17;
-            let mut cred = Ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
-            let mut len = std::mem::size_of::<Ucred>() as u32;
-            let r = unsafe { getsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, (&mut cred as *mut Ucred).cast(), &mut len) };
-            (r == 0).then_some(cred.uid)
+        extern "C" {
+            fn getpeereid(fd: i32, uid: *mut u32, gid: *mut u32) -> i32;
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            extern "C" {
-                fn getpeereid(fd: i32, uid: *mut u32, gid: *mut u32) -> i32;
-            }
-            let (mut uid, mut gid) = (u32::MAX, u32::MAX);
-            (unsafe { getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
-        }
+        let (mut uid, mut gid) = (u32::MAX, u32::MAX);
+        (unsafe { getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0).then_some(uid)
     }
 
     /// 本地套接字。套接字文件必须归指定用户（正式服务是 root），防止别的程序冒充
@@ -131,7 +111,8 @@ pub mod unix {
             }
             let failed = |what: &str| TransportError::Failed(what.into());
             let stream = UnixStream::connect(&self.path).map_err(|_| failed("连不上服务"))?;
-            // 正式服务：对面的进程也必须是 root。套接字文件归属可以靠目录权限保证，进程身份更直接
+            // macOS 的正式服务：对面的进程也必须是 root
+            #[cfg(target_os = "macos")]
             if self.owner == 0 && peer_uid(&stream) != Some(0) {
                 return Err(failed("服务的身份不对"));
             }

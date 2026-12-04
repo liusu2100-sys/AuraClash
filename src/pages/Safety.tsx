@@ -8,6 +8,8 @@ import { IsolationPanel } from '../components/isolation/panel';
 export function Safety() {
   const backend = useApp(s => s.backend);
   const configRevision = useApp(s => s.configRevision);
+  // 全机保护的提示只在 macOS 上出现：别的系统的界面保持原样
+  const isMac = useApp(s => s.info?.platform === 'macos');
   const { status, busy, error, refresh, toggle } = useProtection();
   const [nodes, setNodes] = useState<string[]>([]);
   const [node, setNode] = useState('');
@@ -42,7 +44,7 @@ export function Safety() {
         <div className="min-w-0">
           <h2 id="claude-routing-title" className="text-sm font-semibold">Claude 专用线路</h2>
           <p role="status" className="mt-1 text-xs text-muted">{changing || (status ? phases[status.phase] : '正在读取状态')}</p>
-          <p className="mt-1 text-xs leading-5 text-subtle">只让 Claude 的网站走核验过的美国节点，其他流量不受影响。要让整台电脑只经节点上网，用下面的严格隔离。</p>
+          {isMac && <p className="mt-1 text-xs leading-5 text-subtle">只让 Claude 的网站走核验过的美国节点，其他流量不受影响。要让整台电脑只经节点上网，用下面的严格隔离。</p>}
         </div>
         {busy && <Loader2 className="ml-auto size-4 shrink-0 spin text-accent" aria-label={changing ?? undefined} />}
         <Switch label="Claude 专用线路" checked={enabled} onChange={change} disabled={!status || !!busy || (!enabled && (!node || !consent))} />

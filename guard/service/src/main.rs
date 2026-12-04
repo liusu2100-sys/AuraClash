@@ -10,9 +10,6 @@ mod pf;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod wfp;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod posix;
-
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

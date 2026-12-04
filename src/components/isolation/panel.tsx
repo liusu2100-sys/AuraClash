@@ -133,6 +133,8 @@ export function IsolationPanel() {
   const { status, busy, error, perform } = useIsolation();
   const backend = useApp((s) => s.backend);
   const configRevision = useApp((s) => s.configRevision);
+  // 美国出口选项、不可用时的说明只在 macOS 上有，别的系统的界面保持原样
+  const isMac = useApp((s) => s.info?.platform === 'macos');
   const [candidates, setCandidates] = useState<IsolationCandidate[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [ports, setPorts] = useState<string | null>(null);
@@ -156,7 +158,9 @@ export function IsolationPanel() {
   }, [backend, configRevision, visible, setup]);
 
   if (!status) return null;
-  // 用不了的时候也要说清原因，不能让功能悄悄消失
+  // 别的系统：服务没装、平台不支持时不出现
+  if (!visible && !isMac) return null;
+  // macOS：用不了的时候也要说清原因，不能让功能悄悄消失
   if (!visible) {
     return (
       <section aria-labelledby="isolation-title" data-testid="isolation-panel" className="min-w-0 border-b border-line py-5">
@@ -182,7 +186,7 @@ export function IsolationPanel() {
   const close = () => setDialog(null);
   const enable = async () => {
     if (!portList) return;
-    if (await perform((b) => b.isolationEnable(selected, portList, consent, requireUs))) {
+    if (await perform((b) => (isMac ? b.isolationEnable(selected, portList, consent, requireUs) : b.isolationEnable(selected, portList, consent)))) {
       setConsent(false);
       setPorts(null);
     }
@@ -270,10 +274,12 @@ export function IsolationPanel() {
           <p className="text-xs leading-5 text-muted">全机公网只走所选节点，由系统服务强制执行：代理断了就断网，不会悄悄直连。平时不需要开；开着的时候普通代理不可用。</p>
           <NodePicker candidates={candidates} selected={selected} onChange={setSelected} max={status.maxNodes} disabled={busy} />
           <PortField value={portText} onChange={setPorts} disabled={busy} />
-          <label className="flex items-start gap-2 text-xs leading-5 text-muted">
-            <input type="checkbox" aria-label="只用出口在美国的节点" checked={requireUs} disabled={busy} onChange={(e) => setRequireUs(e.target.checked)} className="mt-1 shrink-0 accent-[var(--accent)]" />
-            <span>{REGION}</span>
-          </label>
+          {isMac && (
+            <label className="flex items-start gap-2 text-xs leading-5 text-muted">
+              <input type="checkbox" aria-label="只用出口在美国的节点" checked={requireUs} disabled={busy} onChange={(e) => setRequireUs(e.target.checked)} className="mt-1 shrink-0 accent-[var(--accent)]" />
+              <span>{REGION}</span>
+            </label>
+          )}
           <label className="flex items-start gap-2 text-xs leading-5 text-muted">
             <input type="checkbox" aria-label="确认严格隔离的影响" checked={consent} disabled={busy} onChange={(e) => setConsent(e.target.checked)} className="mt-1 shrink-0 accent-[var(--accent)]" />
             <span>{CONSENT}</span>

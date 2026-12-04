@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Backend } from '../../lib/backend';
-import type { IsolationCandidate, IsolationStatus } from '../../lib/types';
+import type { IsolationCandidate, IsolationStatus, RuntimeInfo } from '../../lib/types';
 import { parsePorts, summary, unverified } from '../../lib/isolation';
 import { useApp } from '../../store/app';
 import { ProxyConnectionPanel } from '../ProxyConnection';
@@ -24,7 +24,7 @@ const list: IsolationCandidate[] = [
 ];
 let backend: Record<string, ReturnType<typeof vi.fn>>;
 
-async function show(status: IsolationStatus, methods: Record<string, unknown> = {}) {
+async function show(status: IsolationStatus, methods: Record<string, unknown> = {}, platform = 'macos') {
   let current = status;
   const set = (v: IsolationStatus) => vi.fn(async () => (current = v));
   backend = {
@@ -39,7 +39,7 @@ async function show(status: IsolationStatus, methods: Record<string, unknown> = 
     isolationRecover: set(off),
     ...methods,
   } as typeof backend;
-  useApp.setState({ ...initial, backend: backend as unknown as Backend, isolation: status, isolationAt: Date.now() }, true);
+  useApp.setState({ ...initial, info: { platform } as RuntimeInfo, backend: backend as unknown as Backend, isolation: status, isolationAt: Date.now() }, true);
   const view = render(<IsolationPanel />);
   if ((status.available || status.enabled) && !status.needsAuthorization) await waitFor(() => expect(backend.isolationCandidates).toHaveBeenCalled());
   return view;
@@ -132,6 +132,20 @@ describe('严格隔离面板', () => {
     fireEvent.click(button);
     await waitFor(() => expect(backend.isolationEnable).toHaveBeenCalledExactlyOnceWith(['HK-01', 'JP-01'], [3389], true, false));
     await waitFor(() => expect(text()).toBe('已隔离，代理正常'));
+  });
+
+  it('别的系统和以前一样：用不了时不出现，没有美国出口选项，开启时不带这一项', async () => {
+    for (const platform of ['windows', 'linux', 'android']) {
+      const { container } = await show({ ...off, available: false, reason: '这个版本还没有提供隔离服务' }, {}, platform);
+      expect(container.textContent).toBe('');
+      cleanup();
+    }
+    await show(off, {}, 'windows');
+    expect(screen.queryByRole('checkbox', { name: '只用出口在美国的节点' })).toBeNull();
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'HK-01' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '确认严格隔离的影响' }));
+    fireEvent.click(screen.getByRole('button', { name: '开启严格隔离' }));
+    await waitFor(() => expect(backend.isolationEnable).toHaveBeenCalledExactlyOnceWith(['HK-01'], [22, 5900], true));
   });
 
   it('可以要求出口在美国：开启时带上，开着时显示核验结果，不能直接换节点', async () => {

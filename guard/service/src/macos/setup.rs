@@ -3,8 +3,7 @@
 //! 安装：建专用用户，把服务和内核复制到归 root 的目录，写 LaunchDaemon，记下授权的用户和程序签名，启动服务。
 //! 重新安装（升级、程序更新后再授权）走同一条路：先停服务再换文件。PF 的规则不归服务进程管，停服务不会放开。
 
-use super::{auth, core, journal, run, serve, LABEL, PLIST, PROGRAM_DIR, RUN_DIR, SOCKET, USER};
-use crate::posix::STATE_DIR;
+use super::{auth, core, journal, run, serve, LABEL, PLIST, PROGRAM_DIR, RUN_DIR, SOCKET, STATE_DIR, USER};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};

@@ -3,19 +3,20 @@
 
 mod auth;
 mod core;
+mod journal;
 mod net;
 mod platform;
 mod route;
+mod run;
 mod serve;
 mod tun;
 
 use aura_guard::protocol::{Code, Failure};
 
-pub(crate) use crate::posix::{journal, run};
-
 /// 隔离内核的专用用户，安装时建
 pub const USER: &str = "aura-isolation";
 pub const RUN_DIR: &str = "/run/aura-isolation";
+pub const STATE_DIR: &str = "/var/lib/aura-isolation";
 pub const CONF_DIR: &str = "/etc/aura-isolation";
 pub const SOCKET: &str = "/run/aura-isolation/control.sock";
 pub const TUN: &str = "aura-iso0";

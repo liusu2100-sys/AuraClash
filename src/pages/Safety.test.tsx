@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Backend } from '../lib/backend';
-import type { ProtectionStatus } from '../lib/types';
+import type { ProtectionStatus, RuntimeInfo } from '../lib/types';
 import { useApp } from '../store/app';
 import { Safety } from './Safety';
 
@@ -14,7 +14,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); useApp.setState(initial, true); });
 
-function show(status = disabled, methods: Partial<Backend> = {}) {
+function show(status = disabled, methods: Partial<Backend> = {}, platform = 'macos') {
   let current = status;
   const backend = {
     kind: 'mock',
@@ -26,7 +26,7 @@ function show(status = disabled, methods: Partial<Backend> = {}) {
     onEvent: vi.fn(() => () => undefined),
     ...methods,
   } as unknown as Backend;
-  useApp.setState({ ...initial, backend, refreshProxies: vi.fn(async () => undefined), refreshRules: vi.fn(async () => undefined) }, true);
+  useApp.setState({ ...initial, info: { platform } as RuntimeInfo, backend, refreshProxies: vi.fn(async () => undefined), refreshRules: vi.fn(async () => undefined) }, true);
   render(<Safety />);
   return backend;
 }
@@ -38,6 +38,11 @@ describe('安全工具的一键开启和恢复', () => {
     expect(screen.getByRole('switch', { name: 'Claude 专用线路' }).hasAttribute('disabled')).toBe(true);
     expect(screen.queryByRole('switch', { name: '严格防直连' })).toBeNull();
     expect(screen.getByText(/要让整台电脑只经节点上网，用下面的严格隔离/)).toBeTruthy();
+  });
+  it('别的系统不显示指向严格隔离的提示，页面和以前一样', async () => {
+    show(disabled, {}, 'windows');
+    await screen.findByRole('option', { name: 'US-01' });
+    expect(screen.queryByText(/要让整台电脑只经节点上网/)).toBeNull();
   });
   it('同意后一次开关操作调用原生开启接口', async () => {
     const backend = show();

@@ -3,9 +3,8 @@
 //! PF 用引用计数开关：`pfctl -E` 拿一个引用，`pfctl -X` 只放自己那个，最后一个放掉才关。
 //! 我们从不执行全局的 `pfctl -d`。引用编号写在恢复记录旁边，重启后作废，按开机时间认。
 
-use super::{journal, run};
+use super::{journal, run, STATE_DIR};
 use crate::pf::{self, ANCHOR, PARENT};
-use crate::posix::STATE_DIR;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
