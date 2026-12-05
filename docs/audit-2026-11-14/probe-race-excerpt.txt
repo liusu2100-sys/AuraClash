@@ -10,25 +10,25 @@ Write at 0x00c0004c6900 by goroutine 20:
   runtime.mapaccess2_faststr()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/internal/runtime/maps/runtime_faststr.go:120 +0x2bc
   github.com/auraclash/aura-core/aura.handleProbe.func1()
-      /Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/probe.go:382 +0x238
+      <repo>/core/aura/probe.go:382 +0x238
   github.com/auraclash/aura-core/aura.handleProbe.gowrap1()
-      /Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/probe.go:384 +0x5c
+      <repo>/core/aura/probe.go:384 +0x5c
 
 Previous write at 0x00c0004c6900 by main goroutine:
   runtime.mapaccess2_faststr()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/internal/runtime/maps/runtime_faststr.go:120 +0x2bc
   github.com/auraclash/aura-core/aura.handleProbe()
-      /Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/probe.go:370 +0x668
+      <repo>/core/aura/probe.go:370 +0x668
   net/http.HandlerFunc.ServeHTTP()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/net/http/server.go:2358 +0x48
   net/http.(*ServeMux).ServeHTTP()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/net/http/server.go:2923 +0x1a8
   github.com/auraclash/aura-core/aura.withAuth.func1()
-      /Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/api.go:61 +0x270
+      <repo>/core/aura/api.go:61 +0x270
   net/http.HandlerFunc.ServeHTTP()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/net/http/server.go:2358 +0x48
   github.com/auraclash/aura-core/aura.withCORS.func1()
-      /Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/api.go:75 +0x228
+      <repo>/core/aura/api.go:75 +0x228
   net/http.HandlerFunc.ServeHTTP()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/net/http/server.go:2358 +0x48
   main.main()
@@ -36,17 +36,17 @@ Previous write at 0x00c0004c6900 by main goroutine:
 
 Goroutine 20 (running) created at:
   github.com/auraclash/aura-core/aura.handleProbe()
-      /Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/probe.go:374 +0x598
+      <repo>/core/aura/probe.go:374 +0x598
   net/http.HandlerFunc.ServeHTTP()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/net/http/server.go:2358 +0x48
   net/http.(*ServeMux).ServeHTTP()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/net/http/server.go:2923 +0x1a8
   github.com/auraclash/aura-core/aura.withAuth.func1()
-      /Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/api.go:61 +0x270
+      <repo>/core/aura/api.go:61 +0x270
   net/http.HandlerFunc.ServeHTTP()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/net/http/server.go:2358 +0x48
   github.com/auraclash/aura-core/aura.withCORS.func1()
-      /Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/api.go:75 +0x228
+      <repo>/core/aura/api.go:75 +0x228
   net/http.HandlerFunc.ServeHTTP()
       /opt/homebrew/Cellar/go/1.27.3/libexec/src/net/http/server.go:2358 +0x48
   main.main()
@@ -58,8 +58,8 @@ goroutine 558 [running]:
 internal/runtime/maps.fatal({0x101e2d969?, 0xc0004ffe30?})
 	/opt/homebrew/Cellar/go/1.27.3/libexec/src/runtime/panic.go:1195 +0x20
 github.com/auraclash/aura-core/aura.handleProbe.func1({0xc0002b325a, 0x6}, {0x10370a710, 0xc000168160})
-	/Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/probe.go:382 +0x23c
+	<repo>/core/aura/probe.go:382 +0x23c
 created by github.com/auraclash/aura-core/aura.handleProbe in goroutine 1
-	/Users/tangjin/IdeaProjects/Claudelib/AuraClash/core/aura/probe.go:374 +0x59c
+	<repo>/core/aura/probe.go:374 +0x59c
 exit status 2
 [其余 goroutine 堆栈省略，完整日志保存在本机临时审计目录]

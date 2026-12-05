@@ -2,7 +2,7 @@
 > auraclash@0.2.0 test:app
 > node scripts/app-e2e/run.mjs
 
-   Compiling auraclash v0.2.0 (/Users/tangjin/IdeaProjects/Claudelib/AuraClash/src-tauri)
+   Compiling auraclash v0.2.0 (<repo>/src-tauri)
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.75s
 
 === 1 启动与隔离

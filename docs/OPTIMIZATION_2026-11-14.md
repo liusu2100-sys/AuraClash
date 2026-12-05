@@ -24,7 +24,7 @@
 
 ## 测试运行方式
 
-按 README 运行前端、Go、Rust 与真实应用测试。Rust 工具链需在 PATH 中；本机可用路径为 `/Users/tangjin/.rustup/toolchains/stable-aarch64-apple-darwin/bin`。
+按 README 运行前端、Go、Rust 与真实应用测试。Rust 工具链需在 PATH 中；本机可用路径为 `~/.rustup/toolchains/stable-aarch64-apple-darwin/bin`。
 
 真实应用测试增加可选的构建缓存复用参数：
 
