@@ -45,69 +45,9 @@ Netboard 适合继续作为 AuraClash 的运营后台。会员、套餐、卡密
 
 ## 3. 必须优先解决的问题
 
-### P0-1：账号 API 存在于另一个工作区，尚未进入当前后台
+后台侧要先完成的改动包括：把账号 API 移进当前后台；让 /me 返回本安装的专属订阅；统一设备会话、设备链接和旧设备登记；适配客户端识别和换网策略；补全用量上报的授权校验；分清几种流量的含义。
 
-当前目录没有 public/api/v1 和 src/Client；Database 也没有 clientSessions()。但是 Migrator 已保留第 11 号客户端会话迁移，并继续扩展到第 14 号链接绑定迁移。
-
-这属于“部分基础已预留、服务尚未接入”，不能通过设置 CLIENT_API_ENABLED=1 自动补齐。
-
-方案：移植 API 入口、ClientApi、ClientChallenge、ClientSessionManager、ClientSessionRepository 及配置；适配当前 HttpException、Passwords 和会员业务。**保留现有迁移 1～14，新增结构使用 15 及之后的编号。** 不复制旧 Migrator 覆盖当前版本。
-
-### P0-2：旧 /me 返回共用链接，会与当前设备链接模式冲突
-
-已有 ClientApi::profile() 调用 Web::subscriptionTokenUrl()，返回父子订阅的共用地址；没有为当前安装选择 device_link。当前后台新建的部分订阅默认停用共用链接。
-
-实际后果：用户可以成功登录并看到 active，但拉取到的是“共用链接已停用”的提示配置。SubscriptionPull 的部分失效状态会返回 HTTP 200 的提示配置，所以仅检查状态码不能判定服务可用。
-
-方案：登录会话绑定安装实例；显式激活设备后，/me 仅返回该安装已授权的专属链接。套餐有效、设备已授权、订阅配置可用分别建模，不用一个 active 代替全部状态。
-
-### P0-3：设备会话、设备链接和旧设备指纹尚未统一
-
-当前 client_sessions 的唯一键是会员与设备 ID，只处理登录令牌；DeviceLinks 限制的是已签发链接数量；共用链接又按旧设备登记规则限额。单纯增加 client_sessions 不会占用或约束套餐设备名额。
-
-特别需要处理预生成链接：后台可能已经按套餐上限生成了全部链接。客户端首次登录再 add() 会直接报满；也不能把“没拉取过的链接”视为无人持有并自动抢占。
-
-方案：增加安装与链接关联，支持管理员明确保留给 AuraClash 的空闲名额；已有对外分发链接保持原归属。额度检查、选取/创建链接、写入关联必须在同一数据库事务内完成，并保证重复请求幂等。
-
-### P0-4：客户端识别和换网策略需要适配
-
-AuraClash 当前订阅 UA 为 clash.meta mihomo/1.19 AuraClash/0.2.0。实际调用当前 DeviceInfo::clientIdentity() 得到 clash.meta|，没有平台。
-
-仅改成当前 X-Aura-Client 文本也不完整：AuraClash/0.2.0 (macos; aarch64) 被解析为 auraclash|，而 Windows 文本可以被识别。建议统一为包含明确 Platform/macos 等标记的订阅 UA，同时保持 ClientDetector 正确选择 Mihomo 配置。
-
-UA 和 X-Aura-Device 都可伪造，只能作为标识。已认证接口必须把会话中的设备 ID 与请求对应；托管订阅拉取还应使用专属拉取凭据与安装关联校验，不能把 32 位 ID 当作认证秘密。
-
-建议首版对托管链接仍保留现有网络约束，并提供明确的换网放行入口和错误提示；后续可按产品策略增加经认证的移动设备换网方式。不要为所有设备链接全局关闭现有绑定规则。
-
-### P1-1：设备 ID 按域名派生，跨域会成为两台设备
-
-AuraClash 的 derive_device_id() 使用本机随机密钥与 URL 主机名。账号域名和订阅域名相同可保持一致；若分别使用 api.example.com 与 sub.example.com，或以后切备用域名，就会得到不同 ID。
-
-首版建议同一 HTTPS 主机部署 API、订阅和上报。协议增加稳定 operatorId，为未来切域名保留空间。切换派生算法时必须迁移既有安装关联，不能突然启用新 ID 导致用户重复占位；不同运营方仍应使用不同 ID。
-
-### P1-2：上报入口没有保留设备链接的完整授权上下文
-
-aura_report.php 能解析设备链接令牌，但解析后只保留 user，未继续校验该 link 与安装实例的关联。当前小时数据按整小时快照覆盖；重复上报不会简单累加，但旧请求晚到可能覆盖新快照。
-
-方案：保留 link/session/installation 上下文；兼容原面板协议，同时为新客户端引入受限上报凭据、快照序号和凭据吊销。校验归属后再接受数据，乱序快照不能回退；按 basic 降级时继续清除该设备的历史域名维度。
-
-用量报告是客户端自报，适合统计、诊断和运营观察，不能作为可信计费或强制流量封禁的唯一依据。严控配额需要节点侧的认证、计量和凭据吊销能力。
-
-### P1-3：退出账号、封禁设备与节点断流是不同操作
-
-当前后台注销只吊销账号会话。AuraClash 主动退出会停止内核、关闭系统代理并移除托管订阅；检测到会话失效时则要求重登，但正在运行的代理继续运行。
-
-设备链接被吊销也只能阻止后续拉配置，已经下载的共享节点凭据未必失效。对接验收必须分别验证：账号令牌、订阅链接、本机代理状态、节点侧凭据。
-
-首版建议：普通退出保留设备登记和名额；“移除此设备”同时吊销其会话、托管链接及上报凭据并释放名额。离线保留最后有效配置；明确到期、停用和封禁时按统一产品策略处理本机运行状态。客户端停机只能约束本应用，不等于节点侧强制断流。
-
-### P1-4：后台的几种“流量”含义不同，不能合并成套餐实际用量
-
-SubscriptionPull 记录的 bytes 是配置响应正文长度，304 为 0，属于订阅文件下发量；Aura 上报才是该客户端观察到的代理用量。Subscription-Userinfo 还可能来自上游账号共享流量，或按上游使用比例展示子订阅额度，也可能被隐藏。
-
-当前 SubscriptionAccessPolicy 明确将流量额度、每日下载量、每小时/每日次数作为参考，不据此拦截；主要执行有效期、启停、设备和防失控频率检查。首版应按“时长 + 设备数”表达服务权益，不承诺已经具备每会员真实流量计费。
-
-客户端展示时分别标明本机统计、后台汇总和上游额度，不能把共享上游剩余量当作该会员专享剩余量。若以后售卖严格按 GB 扣费的套餐，应单列节点侧计量与授权改造项目。
+这些问题涉及闭源后台的内部实现，具体分析和方案不放在这个公开仓库里，见 netboard 仓库的 `docs/auraclash-integration.md`。
 
 ## 4. 推荐架构
 
@@ -320,10 +260,6 @@ max_devices=0 不代表无限创建链接，现有 DeviceLinks 还有最多 50 �
 
 ### 11.3 关键代码定位
 
-- 当前后台：src/Subscription/SubscriptionPull.php:52、:95、:195、:245；src/Subscription/DeviceLinks.php:72；src/Subscription/LinkBinding.php:89；src/Subscription/DeviceInfo.php:180。
-- 当前后台：src/Storage/Migrator.php:567、:599、:627、:640；src/Http/HttpException.php:19；public/aura_report.php；src/Aura/PanelService.php:64；src/Storage/AuraUsageRepository.php:18。
-- 计量语义：src/Subscription/SubscriptionPull.php:167；src/Subscription/SubscriptionAccessPolicy.php:17；src/Subscription/SubscriptionUserinfo.php 的 forClient()。
-- API 工作区：src/Client/ClientApi.php:174；src/Client/ClientSessionManager.php:19、:34、:66；src/Http/Api.php:61；tests/Unit/ClientApiTest.php。
 - AuraClash：src-tauri/src/account.rs:188、:471、:500；src-tauri/src/panel.rs:119；src-tauri/src/profiles.rs:9；src-tauri/tests/account_e2e.rs；src-tauri/tests/panel_e2e.rs。
 
 ## 12. 发布与回滚约束

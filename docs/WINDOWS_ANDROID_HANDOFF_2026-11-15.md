@@ -85,7 +85,7 @@ npm run core:build
 npm run tauri dev
 ```
 
-私有仓库需要本人 GitHub 访问权限，通过 Git Credential Manager 或 SSH 登录；不要把访问 token 写进 URL、文档或源码。
+仓库是公开的，拉取不用登录；推送要本人的 GitHub 权限，通过 Git Credential Manager 或 SSH 登录；不要把访问 token 写进 URL、文档或源码。
 
 在 Windows 不要运行 `npm run guard:build`，它只构建 Swift/macOS 助手。也不要从 Mac 复制 `node_modules`、`target`、`dist` 或内核二进制；请在 Windows 重新安装并构建。x64 Windows 预期生成 `src-tauri/binaries/aura-core-x86_64-pc-windows-msvc.exe`。
 
