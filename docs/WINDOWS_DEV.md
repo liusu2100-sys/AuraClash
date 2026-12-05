@@ -88,4 +88,4 @@ node scripts/ui-e2e.mjs                         # 需要先在 1420 端口运行
 开始之前需要做两件事：
 
 - **配置签名私钥。** 在仓库 Secrets 里添加 `TAURI_SIGNING_PRIVATE_KEY`，内容是 `~/.tauri/auraclash.key`。没有它，生成更新包那一步会失败。
-- **改更新地址。** `src-tauri/tauri.conf.json` 里的 `plugins.updater.endpoints` 还是占位的 `auraclash/auraclash`，要改成实际的仓库地址。另外，私有仓库的 Release 不能匿名下载，所以仓库保持私有期间，自动更新用不了。
+- **改更新地址。** `src-tauri/tauri.conf.json` 里的 `plugins.updater.endpoints` 还是占位的 `auraclash/auraclash`，要改成实际的仓库地址。仓库是公开的，发布后的 Release 谁都能下载；草稿和私有仓库的 Release 不能匿名下载，自动更新用不了。运营版安装包里有后台的全部域名，不要放进公开的 Release。
