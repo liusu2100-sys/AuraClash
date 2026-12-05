@@ -20,7 +20,7 @@
 | Node | 22 以上 | `node -v` |
 | Go | 和 `core/go.mod` 一致（现在是 1.27.3） | `go version` |
 | rustup | 稳定版 | `rustup show` |
-| Git | 能访问私有仓库 `liusu2100-sys/AuraClash` | `ssh -T git@github.com` |
+| Git | 有就行。仓库 `liusu2100-sys/AuraClash` 是公开的，用 HTTPS 拉取不用登录 | `git --version` |
 
 用 Homebrew 装的 rustup 不在默认路径里，先加上：
 
@@ -35,9 +35,11 @@ export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 **这台电脑还没有仓库：**
 
 ```sh
-git clone -b feat/macos-isolation git@github.com:liusu2100-sys/AuraClash.git
+git clone -b feat/macos-isolation https://github.com/liusu2100-sys/AuraClash.git
 cd AuraClash
 ```
+
+只拉取不推送，所以不需要配置 SSH 密钥。
 
 **已经有仓库：** 先确认没有没提交的改动，再切过去。
 
