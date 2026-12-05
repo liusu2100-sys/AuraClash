@@ -65,7 +65,7 @@ await step('公告：铃铛显示未读数，公告中心能看到服务商公�
 
 // —— 概览 ——
 await step('概览：出口卡片显示出口 IP', async () => {
-  await text('103.152.220.18').first().waitFor({ timeout: 4000 });
+  await text('198.51.100.18').first().waitFor({ timeout: 4000 });
 });
 await step('国旗：图标来自本地数据', async () => {
   await page.waitForFunction(() => document.querySelector('svg[viewBox="0 0 512 512"]'), null, { timeout: 4000 });
