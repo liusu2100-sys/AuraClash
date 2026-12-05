@@ -701,8 +701,8 @@ export function createMockBackend(): Backend {
             },
           }
         : {
-            ip: ip || '103.152.220.18', country: 'Hong Kong', countryCode: 'HK', city: 'Hong Kong', latitude: 22.32, longitude: 114.17,
-            asn: 'AS9312', org: 'xTom Hong Kong Limited', company: 'xTom Hong Kong Limited', network: '103.152.220.0/24', rir: 'APNIC',
+            ip: ip || '198.51.100.18', country: 'Hong Kong', countryCode: 'HK', city: 'Hong Kong', latitude: 22.32, longitude: 114.17,
+            asn: 'AS9312', org: 'xTom Hong Kong Limited', company: 'xTom Hong Kong Limited', network: '198.51.100.0/24', rir: 'APNIC',
             type: 'hosting', isDatacenter: true, isProxy: false, isVpn: true, abuseScore: 0.0123, latencyMs: 188,
             quality: {
               score: 45, level: 'bad', label: '风险', typeLabel: '机房',
@@ -732,7 +732,7 @@ export function createMockBackend(): Backend {
       await sleep(1400);
       return proxy.includes('家宽')
         ? { type: 'dependent', label: '对称型 NAT（NAT4）', mapped: ['203.0.113.10:41022', '203.0.113.10:41876'], udp: true, latencyMs: 1320 }
-        : { type: 'endpoint-independent', label: '锥型 NAT（NAT1~3，适合联机与语音）', mapped: ['103.152.220.18:52011', '103.152.220.18:52011', '103.152.220.18:52011'], udp: true, latencyMs: 820 };
+        : { type: 'endpoint-independent', label: '锥型 NAT（NAT1~3，适合联机与语音）', mapped: ['198.51.100.18:52011', '198.51.100.18:52011', '198.51.100.18:52011'], udp: true, latencyMs: 820 };
     },
   };
   return backend;

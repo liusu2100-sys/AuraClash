@@ -138,13 +138,13 @@ func TestScoreResidential(t *testing.T) {
 }
 
 func TestApplyRDAP(t *testing.T) {
-	info := &IPInfo{IP: "49.87.145.45", CountryCode: "CN"}
-	body := `{"country":"CN","port43":"whois.apnic.net","cidr0_cidrs":[{"v4prefix":"49.64.0.0","length":11}]}`
+	info := &IPInfo{IP: "203.0.113.45", CountryCode: "CN"}
+	body := `{"country":"CN","port43":"whois.apnic.net","cidr0_cidrs":[{"v4prefix":"203.0.113.0","length":24}]}`
 	if !applyRDAP(info, []byte(body)) {
 		t.Fatal("解析失败")
 	}
 	finishQuality(info)
-	if info.RegisteredCountry != "CN" || info.RIR != "APNIC" || info.Network != "49.64.0.0/11" || !info.IsNative || !info.IsResidential {
+	if info.RegisteredCountry != "CN" || info.RIR != "APNIC" || info.Network != "203.0.113.0/24" || !info.IsNative || !info.IsResidential {
 		t.Fatalf("注册信息不符: %+v", info)
 	}
 	if info.Quality == nil || info.Quality.TypeLabel != "家庭宽带" {
@@ -175,7 +175,7 @@ func TestTraceField(t *testing.T) {
 }
 
 func TestParseIPAPIFreeTier(t *testing.T) {
-	body := `{"ip":"192.220.15.56","company":"NTT America, Inc.","asn":"AS2914 NTT America, Inc.","city":"Los Angeles","country":"United States"}`
+	body := `{"ip":"198.51.100.56","company":"NTT America, Inc.","asn":"AS2914 NTT America, Inc.","city":"Los Angeles","country":"United States"}`
 	info, err := ParseIPAPI([]byte(body))
 	if err != nil {
 		t.Fatal(err)
