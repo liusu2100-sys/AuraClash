@@ -92,4 +92,4 @@ npm run pack -- windows
 开始之前需要做两件事：
 
 - **更新签名。** 要生成更新包，设 `TAURI_SIGNING_PRIVATE_KEY`，值是 `~/.tauri/auraclash.key` 的路径。
-- **改更新地址。** `src-tauri/tauri.conf.json` 里的 `plugins.updater.endpoints` 还是占位的 `auraclash/auraclash`，要改成实际的仓库地址。另外，私有仓库的 Release 不能匿名下载，所以仓库保持私有期间，自动更新用不了。
+- **改更新地址。** `src-tauri/tauri.conf.json` 里的 `plugins.updater.endpoints` 还是占位的 `auraclash/auraclash`，要改成实际的仓库地址。仓库是公开的，发布后的 Release 谁都能下载；草稿和私有仓库的 Release 不能匿名下载，自动更新用不了。运营版安装包里有后台的全部域名，不要放进公开的 Release。
