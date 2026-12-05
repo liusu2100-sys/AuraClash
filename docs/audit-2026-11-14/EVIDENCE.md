@@ -30,7 +30,7 @@ node scripts/ui-e2e.mjs
 Rust 命令在本机使用：
 
 ```sh
-export PATH=/Users/tangjin/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
+export PATH=$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH
 ```
 
 Go 检查使用 `GOTOOLCHAIN=local GOPROXY=off GOCACHE=/private/tmp/auraclash-audit-go-cache`。本机沙箱默认禁止回环端口监听，网络测试在允许本机临时监听的执行环境复跑。未开启 TUN，未切换系统代理。
@@ -44,7 +44,7 @@ Go 检查使用 `GOTOOLCHAIN=local GOPROXY=off GOCACHE=/private/tmp/auraclash-au
 项目根目录执行：
 
 ```sh
-cargo_path=/Users/tangjin/.rustup/toolchains/stable-aarch64-apple-darwin/bin
+cargo_path=$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin
 "$cargo_path/rustc" --edition=2021 docs/audit-2026-11-14/repro-config.rs \
   --extern auraclash_lib=src-tauri/target/debug/deps/libauraclash_lib.rlib \
   -L dependency=src-tauri/target/debug/deps \

@@ -1,6 +1,6 @@
 # 当前 Netboard 工作区接入
 
-对应后台：`/Users/tangjin/IdeaProjects/antigravitylib/phplib/netboard`。完整的灰度与回滚说明在该项目 `docs/auraclash-integration.md`，不要用旧 `netboard-client-api` 工作区覆盖当前后台。
+对应后台：本机的 netboard 后台仓库（不在本仓库里）。完整的灰度与回滚说明在该项目 `docs/auraclash-integration.md`，不要用旧 `netboard-client-api` 工作区覆盖当前后台。
 
 ## 构建
 

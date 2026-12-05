@@ -18,9 +18,9 @@ Netboard 适合继续作为 AuraClash 的运营后台。会员、套餐、卡密
 
 | 项目 | 路径 | 当前状态 | 对接意义 |
 | --- | --- | --- | --- |
-| AuraClash | /Users/tangjin/IdeaProjects/Claudelib/AuraClash | dev，HEAD 71cce4a，有此前优化的未提交变更 | 已有原生账号、托管订阅、面板协议实现 |
-| Netboard 当前后台 | /Users/tangjin/IdeaProjects/antigravitylib/phplib/netboard | stage0-1-optimizations，HEAD ca06be4，检查时有 130 条工作区变更 | 应以此工作区的实际代码作为集成基础，HEAD 不能代表全部代码 |
-| Netboard 已有 API | /Users/tangjin/IdeaProjects/antigravitylib/phplib/netboard-client-api | aura-client-api，HEAD 8ba11ba，工作区干净 | 可复用的账号 API 来源，业务结构较旧 |
+| AuraClash | 本机的 AuraClash 仓库 | dev，HEAD 71cce4a，有此前优化的未提交变更 | 已有原生账号、托管订阅、面板协议实现 |
+| Netboard 当前后台 | 本机的 netboard 后台仓库 | stage0-1-optimizations，HEAD ca06be4，检查时有 130 条工作区变更 | 应以此工作区的实际代码作为集成基础，HEAD 不能代表全部代码 |
+| Netboard 已有 API | 本机的 netboard-client-api 工作区 | aura-client-api，HEAD 8ba11ba，工作区干净 | 可复用的账号 API 来源，业务结构较旧 |
 
 不要直接切换指定后台到 aura-client-api，也不要用该分支覆盖当前目录。当前后台包含设备链接、绑定和节点池等更新；API 分支还包含当前后台明确不采用的“凭链接认领订阅”方向。
 
